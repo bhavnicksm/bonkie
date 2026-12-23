@@ -1,0 +1,193 @@
+namespace bonkie_trailer
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+priv fn push_str_bytes(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+}
+
+priv fn note_freq(step: u64) -> f64 {
+    // Dark Castlevania D harmonic minor arpeggio (D2, F2, A2, C#3, D3, Bb2, A2, G2)
+    match step % 16 {
+        0 => 73.42,
+        1 => 87.31,
+        2 => 110.00,
+        3 => 138.59,
+        4 => 146.83,
+        5 => 116.54,
+        6 => 110.00,
+        7 => 98.00,
+        8 => 73.42,
+        9 => 110.00,
+        10 => 146.83,
+        11 => 174.61,
+        12 => 164.81,
+        13 => 138.59,
+        14 => 110.00,
+        _ => 87.31,
+    }
+}
+
+@overflow(wrap)
+priv fn lcg_step(x: u64) -> u64 {
+    x * 6364136223846793005 + 1442695040888963407
+}
+
+pub fn synthesize_audio_wav(
+    path: str,
+    duration_sec: f64,
+    bonk_times: Vec<f64>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sr: u64 = 44100
+    let sr_f = sr.to_f64()
+    let total_samples = (duration_sec * sr_f).to_u64()
+    let buf_l: Vec<f64> = Vec.with_capacity(total_samples)
+    let buf_r: Vec<f64> = Vec.with_capacity(total_samples)
+    for _ in 0..total_samples {
+        buf_l.push(0.0)
+        buf_r.push(0.0)
+    }
+
+    let tau = std.f64.TAU
+    let rng: u64 = 987654321
+
+    // 1. Gothic Dracula organ-bass arpeggio + driving pulse (Acts I-III) + cinematic chord (Act IV)
+    for i in 0..total_samples {
+        let t = i.to_f64() / sr_f
+        let l: f64 = 0.0
+        let r: f64 = 0.0
+
+        if t < 11.7 {
+            // Tempo ramps from 4 notes/s (Act I) -> 8 notes/s (Act II) -> 14 notes/s (Act III)
+            let rate = if t < 3.0 {
+                4.0
+            } else if t < 7.5 {
+                4.0 + (t - 3.0) * 1.1
+            } else {
+                9.0 + (t - 7.5) * 1.4
+            }
+            let beat_pos = t * rate
+            let step = beat_pos.to_u64()
+            let frac = beat_pos - step.to_f64()
+            let env = std.f64.exp(-frac * 4.5)
+            let f = note_freq(step)
+
+            // Gothic pipe-organ / dark synth harmonics
+            let organ = 0.55 * std.f64.sin(tau * f * t)
+                + 0.30 * std.f64.sin(tau * f * 2.0 * t)
+                + 0.16 * std.f64.sin(tau * f * 3.0 * t)
+                + 0.09 * std.f64.sin(tau * f * 4.0 * t)
+            let sub = 0.45 * std.f64.sin(tau * (f * 0.5) * t)
+
+            // Kick drum on every 2nd step during Acts II-III
+            let kick: f64 = 0.0
+            if t >= 2.8 && (step % 2 == 0) && frac < 0.35 {
+                let kf = 120.0 * std.f64.exp(-frac * 18.0) + 42.0
+                kick = 0.55 * std.f64.sin(tau * kf * frac) * std.f64.exp(-frac * 10.0)
+            }
+
+            let intensity = if t < 3.0 { 0.24 } else if t < 7.5 { 0.34 } else { 0.42 }
+            let fade_out = if t > 11.2 { (11.7 - t) / 0.5 } else { 1.0 }
+            let sig = (organ * env + sub * 0.65 + kick) * intensity * fade_out
+            let pan = 0.5 + 0.22 * std.f64.sin(t * 2.3)
+            l = l + sig * (1.0 - pan * 0.4)
+            r = r + sig * (0.6 + pan * 0.4)
+        }
+
+        // Act IV (11.5s - 16.0s): Massive cinematic sub-bass drop + dark gothic D-minor organ chord
+        if t >= 11.5 {
+            let dt = t - 11.5
+            let boom_f = 95.0 * std.f64.exp(-dt * 4.5) + 34.0
+            let boom = 0.75 * std.f64.sin(tau * boom_f * dt) * std.f64.exp(-dt * 1.1)
+            let chord_env = if dt < 0.35 { dt / 0.35 } else { std.f64.exp(-(dt - 0.35) * 0.65) }
+            // D2 (73.42), A2 (110.0), D3 (146.83), F3 (174.61), A3 (220.0)
+            let c1 = std.f64.sin(tau * 73.42 * t) * 0.40
+            let c2 = std.f64.sin(tau * 110.00 * t) * 0.30
+            let c3 = std.f64.sin(tau * 146.83 * t) * 0.25
+            let c4 = std.f64.sin(tau * 174.61 * t) * 0.20
+            let c5 = std.f64.sin(tau * 220.00 * t) * 0.14
+            let shimmer = std.f64.sin(tau * 293.66 * t) * 0.08 * (0.5 + 0.5 * std.f64.sin(t * 5.0))
+            let chord = (c1 + c2 + c3 + c4 + c5 + shimmer) * chord_env * 0.42
+            l = l + boom + chord
+            r = r + boom + chord * 0.96
+        }
+
+        buf_l[i] = l
+        buf_r[i] = r
+    }
+
+    // 2. Mix juicy bat-BONK thwack + wet crimson splatter bursts at every bonk event
+    let bonk_len = (0.14 * sr_f).to_u64()
+    for e in 0..bonk_times.len() {
+        let bt = bonk_times[e]
+        if bt < 0.0 || bt >= duration_sec {
+            continue
+        }
+        let start = (bt * sr_f).to_u64()
+        let end = if start + bonk_len < total_samples { start + bonk_len } else { total_samples }
+        // Slight stereo pan alternation
+        let pan = if (e % 2) == 0 { 0.35 } else { 0.65 }
+        // Scale down slightly during rapid overdrive so it stays punchy without clipping
+        let gain = if bt > 7.5 { 0.22 } else if bt > 4.5 { 0.32 } else { 0.48 }
+        for s in start..end {
+            let dt = (s - start).to_f64() / sr_f
+            // Low-mid wooden bat BONK (220Hz -> 55Hz)
+            let bf = 220.0 * std.f64.exp(-dt * 38.0) + 52.0
+            let thwack = std.f64.sin(tau * bf * dt) * std.f64.exp(-dt * 28.0)
+            // Wet blood splatter noise burst
+            rng = lcg_step(rng)
+            let noise = (((rng >> 16) & 65535).to_f64() / 32768.0) - 1.0
+            let splat = noise * std.f64.exp(-dt * 22.0) * 0.45
+            let v = (thwack + splat) * gain
+            buf_l[s] = buf_l[s] + v * (1.0 - pan * 0.4)
+            buf_r[s] = buf_r[s] + v * (0.6 + pan * 0.4)
+        }
+    }
+
+    // 3. Soft-clip & write 44-byte WAV header + interleaved 16-bit PCM
+    let data_bytes = (total_samples * 4).to_u32()
+    let out: Vec<u8> = Vec.with_capacity(44 + total_samples * 4)
+    push_str_bytes(mut out, "RIFF")
+    push_u32_le(mut out, 36 + data_bytes)
+    push_str_bytes(mut out, "WAVE")
+    push_str_bytes(mut out, "fmt ")
+    push_u32_le(mut out, 16)
+    push_u16_le(mut out, 1) // PCM
+    push_u16_le(mut out, 2) // stereo
+    push_u32_le(mut out, 44100)
+    push_u32_le(mut out, 44100 * 4)
+    push_u16_le(mut out, 4)
+    push_u16_le(mut out, 16)
+    push_str_bytes(mut out, "data")
+    push_u32_le(mut out, data_bytes)
+
+    for i in 0..total_samples {
+        let lv = buf_l[i]
+        let rv = buf_r[i]
+        // Smooth tanh-like soft saturation: x / (1 + |x|)
+        let sl = lv / (1.0 + lv.abs() * 0.35)
+        let sr_v = rv / (1.0 + rv.abs() * 0.35)
+        let cl = std.f64.clamp(sl, -0.98, 0.98)
+        let cr = std.f64.clamp(sr_v, -0.98, 0.98)
+        let il = (cl * 32767.0).to_i64()
+        let ir = (cr * 32767.0).to_i64()
+        let ul: u16 = (il & 65535).to_u16()
+        let ur: u16 = (ir & 65535).to_u16()
+        push_u16_le(mut out, ul)
+        push_u16_le(mut out, ur)
+    }
+
+    std.sys.Fs.write_atomic(path, out)?
+}
