@@ -15,11 +15,11 @@ pub fn default_sentence_delimiters() -> Vec<str> {
     [". ", "! ", "? ", "\n"]
 }
 
-pub fn SentenceChunker.new(tokenizer: Tokenizer) -> SentenceChunker {
+pub fn SentenceChunker.new(move tokenizer: Tokenizer) -> SentenceChunker {
     let ds = default_sentence_delimiters()
     let compiled = Delimiters.new(ds)
     SentenceChunker {
-        tokenizer,
+        tokenizer: move tokenizer,
         chunk_size: 2048,
         delimiters: move ds,
         include: .Prev,
@@ -46,7 +46,7 @@ pub fn SentenceChunker.with_delimiters(
     move c
 }
 
-pub fn SentenceChunker.chunk(c: SentenceChunker, text: str) -> Vec<Chunk> fails { Error } {
+pub fn SentenceChunker.chunk(mut c: SentenceChunker, text: str) -> Vec<Chunk> fails { Error } {
     if c.chunk_size == 0 {
         fail Error.Config { message: "chunk_size must be at least 1" }
     }
@@ -69,7 +69,7 @@ pub fn SentenceChunker.chunk(c: SentenceChunker, text: str) -> Vec<Chunk> fails 
     while i < sentences.len() {
         if counts[i] > c.chunk_size {
             cut_by_chars(
-                c.tokenizer,
+                mut c.tokenizer,
                 c.chunk_size,
                 text,
                 sentences[i].start,

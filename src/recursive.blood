@@ -18,9 +18,9 @@ priv fn compile_delims(levels: Vec<Level>) -> Vec<Delimiters> {
     out
 }
 
-pub fn RecursiveChunker.new(tokenizer: Tokenizer) -> RecursiveChunker {
+pub fn RecursiveChunker.new(move tokenizer: Tokenizer) -> RecursiveChunker {
     let base = RecursiveChunker {
-        tokenizer,
+        tokenizer: move tokenizer,
         chunk_size: 2048,
         levels: [],
         delims: [],
@@ -82,7 +82,7 @@ pub fn split_pieces(
 /// `chunk_size` by galloping forward from `first`, then bisecting. A single
 /// character over budget still becomes its own chunk so no codepoint is ever split.
 pub fn cut_by_chars(
-    tok: Tokenizer,
+    mut tok: Tokenizer,
     chunk_size: u64,
     text: str,
     start: u64,
@@ -145,7 +145,7 @@ pub fn cut_by_chars(
 }
 
 priv fn recursive_split(
-    c: RecursiveChunker,
+    mut c: RecursiveChunker,
     text: str,
     start: u64,
     end: u64,
@@ -158,28 +158,33 @@ priv fn recursive_split(
         return
     }
     if level >= c.levels.len() {
-        cut_by_chars(c.tokenizer, c.chunk_size, text, start, end, mut out)
+        cut_by_chars(mut c.tokenizer, c.chunk_size, text, start, end, mut out)
         return
     }
     let pieces = split_pieces(text, start, end, c.delims[level], c.levels[level].include)
     if pieces.len() < 2 {
-        recursive_split(c, text, start, end, count, level + 1, mut out)
+        recursive_split(mut c, text, start, end, count, level + 1, mut out)
         return
     }
     let counts: Vec<u64> = Vec.with_capacity(pieces.len())
     for i in 0..pieces.len() {
         let p = pieces[i]
-        counts.push(c.tokenizer.count_range(text, p.start, p.end))
+        if c.tokenizer.lower_bound(text, p.start, p.end) > c.chunk_size {
+            counts.push(std.u64.MAX)
+        } else {
+            counts.push(c.tokenizer.count_range(text, p.start, p.end))
+        }
     }
     let i: u64 = 0
     while i < pieces.len() {
         if counts[i] > c.chunk_size {
+            let child_count: Option<u64> = if counts[i] == std.u64.MAX { .None } else { .Some(counts[i]) }
             recursive_split(
-                c,
+                mut c,
                 text,
                 pieces[i].start,
                 pieces[i].end,
-                .Some(counts[i]),
+                child_count,
                 level + 1,
                 mut out,
             )
@@ -211,7 +216,7 @@ priv fn recursive_split(
     }
 }
 
-pub fn RecursiveChunker.chunk(c: RecursiveChunker, text: str) -> Vec<Chunk> fails { Error } {
+pub fn RecursiveChunker.chunk(mut c: RecursiveChunker, text: str) -> Vec<Chunk> fails { Error } {
     if c.chunk_size == 0 {
         fail Error.Config { message: "chunk_size must be at least 1" }
     }
@@ -225,8 +230,12 @@ pub fn RecursiveChunker.chunk(c: RecursiveChunker, text: str) -> Vec<Chunk> fail
     }
     let chunks: Vec<Chunk> = []
     if !text.is_empty() {
-        let total = c.tokenizer.count(text)
-        recursive_split(c, text, 0, text.len(), .Some(total), 0, mut chunks)
+        let init_count: Option<u64> = if c.tokenizer.lower_bound(text, 0, text.len()) > c.chunk_size {
+            .None
+        } else {
+            .Some(c.tokenizer.count(text))
+        }
+        recursive_split(mut c, text, 0, text.len(), init_count, 0, mut chunks)
     }
     chunks
 }

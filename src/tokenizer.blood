@@ -1,10 +1,36 @@
 namespace bonkie
 
 @derive(Copy, Eq, Show)
-pub enum Tokenizer {
+pub enum TokenizerKind {
     Characters,
     Words,
     Bytes,
+    Gpt2,
+}
+
+pub struct Tokenizer {
+    pub kind: TokenizerKind,
+    gpt2: Gpt2Tokenizer,
+}
+
+pub fn Tokenizer.characters() -> Tokenizer {
+    Tokenizer { kind: .Characters, gpt2: Gpt2Tokenizer.empty() }
+}
+
+pub fn Tokenizer.words() -> Tokenizer {
+    Tokenizer { kind: .Words, gpt2: Gpt2Tokenizer.empty() }
+}
+
+pub fn Tokenizer.bytes() -> Tokenizer {
+    Tokenizer { kind: .Bytes, gpt2: Gpt2Tokenizer.empty() }
+}
+
+pub fn Tokenizer.gpt2() -> Tokenizer {
+    Tokenizer { kind: .Gpt2, gpt2: Gpt2Tokenizer.builtin() }
+}
+
+pub fn Tokenizer.gpt2_from_tiktoken(content: str) -> Tokenizer fails { Error } {
+    Tokenizer { kind: .Gpt2, gpt2: Gpt2Tokenizer.from_tiktoken(content)? }
 }
 
 priv fn is_ascii_space(b: u8) -> bool {
@@ -113,24 +139,30 @@ pub fn count_chars(text: str, start: u64, end: u64) -> u64 {
     n
 }
 
-pub fn Tokenizer.count_range(tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
-    match tok {
+pub fn Tokenizer.count_range(mut tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
+    match tok.kind {
         .Characters => count_chars(text, start, end),
         .Words => count_words(text, start, end),
         .Bytes => end - start,
+        .Gpt2 => tok.gpt2.count_range(text, start, end),
     }
 }
 
-pub fn Tokenizer.count(tok: Tokenizer, text: str) -> u64 {
+pub fn Tokenizer.count(mut tok: Tokenizer, text: str) -> u64 {
     tok.count_range(text, 0, text.len())
 }
 
 pub fn Tokenizer.lower_bound(tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
-    tok.count_range(text, start, end)
+    match tok.kind {
+        .Characters => count_chars(text, start, end),
+        .Words => count_words(text, start, end),
+        .Bytes => end - start,
+        .Gpt2 => gpt2_count_pretokens(text, start, end),
+    }
 }
 
-pub fn Tokenizer.token_ends(tok: Tokenizer, text: str) -> Vec<u64> {
-    match tok {
+pub fn Tokenizer.token_ends(mut tok: Tokenizer, text: str) -> Vec<u64> {
+    match tok.kind {
         .Characters => char_ends(text, 0, text.len()),
         .Words => word_token_ends(text, 0, text.len()),
         .Bytes => {
@@ -140,5 +172,6 @@ pub fn Tokenizer.token_ends(tok: Tokenizer, text: str) -> Vec<u64> {
             }
             out
         }
+        .Gpt2 => tok.gpt2.token_ends(text),
     }
 }

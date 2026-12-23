@@ -14,36 +14,48 @@ pub struct CliOptions {
     pub json: bool = false,
     @cli.Command(short: "f")
     pub file: str = "",
+    @cli.Command(short: "v")
+    pub vocab: str = "",
+    @cli.Command(short: "e")
+    pub encode: bool = false,
 }
 
-pub fn parse_tokenizer(name: str) -> Tokenizer fails { Error } {
+pub fn parse_tokenizer(name: str, vocab_content: str) -> Tokenizer fails { Error } {
+    if !vocab_content.is_empty() {
+        return Tokenizer.gpt2_from_tiktoken(vocab_content)?
+    }
+    if name == "gpt2" {
+        return Tokenizer.gpt2()
+    }
     if name == "chars" || name == "characters" {
-        return .Characters
+        return Tokenizer.characters()
     }
     if name == "words" {
-        return .Words
+        return Tokenizer.words()
     }
     if name == "bytes" {
-        return .Bytes
+        return Tokenizer.bytes()
     }
     fail Error.Config {
-        message: "unknown tokenizer '$name' (expected: chars, words, bytes)",
+        message: "unknown tokenizer '$name' (expected: gpt2, chars, words, bytes)",
     }
 }
 
-pub fn run_chunker(opts: CliOptions, text: str) -> Vec<Chunk> fails { Error } {
-    let tok = parse_tokenizer(opts.tokenizer)?
+pub fn run_chunker(opts: CliOptions, text: str, vocab_content: str) -> Vec<Chunk> fails { Error } {
+    let tok = parse_tokenizer(opts.tokenizer, vocab_content)?
     if opts.chunker == "recursive" {
-        return RecursiveChunker.new(tok).with_chunk_size(opts.chunk_size).chunk(text)?
+        let rc = RecursiveChunker.new(move tok).with_chunk_size(opts.chunk_size)
+        return rc.chunk(text)?
     }
     if opts.chunker == "token" {
-        return TokenChunker.new(tok)
+        let tc = TokenChunker.new(move tok)
             .with_chunk_size(opts.chunk_size)
             .with_overlap(.Tokens { count: opts.overlap })
-            .chunk(text)?
+        return tc.chunk(text)?
     }
     if opts.chunker == "sentence" {
-        return SentenceChunker.new(tok).with_chunk_size(opts.chunk_size).chunk(text)?
+        let sc = SentenceChunker.new(move tok).with_chunk_size(opts.chunk_size)
+        return sc.chunk(text)?
     }
     fail Error.Config {
         message: "unknown chunker '${opts.chunker}' (expected: recursive, token, sentence)",
@@ -73,6 +85,35 @@ pub fn format_chunks(chunks: Vec<Chunk>, as_json: bool) -> str {
     out.to_str() ?? ""
 }
 
+pub fn format_gpt2_tokens(
+    mut tok: Gpt2Tokenizer,
+    text: str,
+    as_json: bool,
+) -> str fails { Error } {
+    let ids = tok.encode(text)
+    let decoded = tok.decode(ids)?
+    if as_json {
+        let encoded = std.json.encode(ids)
+        return "$encoded\n"
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("vocab=")
+    out.push_u64(tok.vocab_size())
+    out.push_str(" tokens=")
+    out.push_u64(ids.len())
+    out.push_str(" roundtrip_bytes=")
+    out.push_u64(decoded.len())
+    out.push_str("\n[")
+    for i in 0..ids.len() {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        out.push_u64(ids[i].to_u64())
+    }
+    out.push_str("]\n")
+    out.to_str() ?? ""
+}
+
 priv fn read_input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     if !file.is_empty() {
         return std.sys.Fs.read_text(file)?
@@ -85,7 +126,22 @@ priv fn read_input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails {
 priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, cli.Usage, Error } {
     let opts = cli.try_parse_env_as<CliOptions>("bonkie", "0.1.0")?
     let text = read_input(opts.file)?
-    let chunks = run_chunker(opts, text)?
+    let vocab_content = if !opts.vocab.is_empty() {
+        std.sys.Fs.read_text(opts.vocab)?
+    } else {
+        ""
+    }
+    if opts.encode {
+        let tok = if !vocab_content.is_empty() {
+            Gpt2Tokenizer.from_tiktoken(vocab_content)?
+        } else {
+            Gpt2Tokenizer.builtin()
+        }
+        let rendered = format_gpt2_tokens(mut tok, text, opts.json)?
+        std.sys.Stdio.write_out(rendered)?
+        return
+    }
+    let chunks = run_chunker(opts, text, vocab_content)?
     let rendered = format_chunks(chunks, opts.json)
     std.sys.Stdio.write_out(rendered)?
 }

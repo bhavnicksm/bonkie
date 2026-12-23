@@ -12,16 +12,15 @@ priv struct Fit {
 }
 
 /// Splits text into fixed-size token windows with optional overlap.
-@derive(Copy)
 pub struct TokenChunker {
     pub tokenizer: Tokenizer,
     pub chunk_size: u64,
     pub overlap: Overlap,
 }
 
-pub fn TokenChunker.new(tokenizer: Tokenizer) -> TokenChunker {
+pub fn TokenChunker.new(move tokenizer: Tokenizer) -> TokenChunker {
     TokenChunker {
-        tokenizer,
+        tokenizer: move tokenizer,
         chunk_size: 2048,
         overlap: .Tokens { count: 0 },
     }
@@ -61,7 +60,7 @@ priv fn overlap_tokens(c: TokenChunker) -> u64 fails { Error } {
     n
 }
 
-priv fn compute_bounds(tok: Tokenizer, text: str) -> Bounds {
+priv fn compute_bounds(mut tok: Tokenizer, text: str) -> Bounds {
     let ends = tok.token_ends(text)
     let at: Vec<u64> = Vec.with_capacity(ends.len())
     let tokens: Vec<u64> = Vec.with_capacity(ends.len())
@@ -98,7 +97,7 @@ priv fn partition_point_le(xs: Vec<u64>, budget: u64) -> u64 {
 }
 
 priv fn last_fit(
-    tok: Tokenizer,
+    mut tok: Tokenizer,
     chunk_size: u64,
     text: str,
     start: u64,
@@ -174,7 +173,7 @@ priv fn last_fit(
 }
 
 priv fn first_tail(
-    tok: Tokenizer,
+    mut tok: Tokenizer,
     text: str,
     end: u64,
     at: Vec<u64>,
@@ -192,13 +191,13 @@ priv fn first_tail(
     .None
 }
 
-pub fn TokenChunker.chunk(c: TokenChunker, text: str) -> Vec<Chunk> fails { Error } {
+pub fn TokenChunker.chunk(mut c: TokenChunker, text: str) -> Vec<Chunk> fails { Error } {
     let overlap = overlap_tokens(c)?
     let chunks: Vec<Chunk> = []
     if text.is_empty() {
         return chunks
     }
-    let bounds = compute_bounds(c.tokenizer, text)
+    let bounds = compute_bounds(mut c.tokenizer, text)
     let start: u64 = 0
     let before: Option<u64> = .None
     let next: u64 = 0
@@ -210,7 +209,7 @@ pub fn TokenChunker.chunk(c: TokenChunker, text: str) -> Vec<Chunk> fails { Erro
         let budget = before_toks + c.chunk_size
         let pp = partition_point_le(bounds.tokens, budget)
         let guess = if pp > 0 { pp - 1 } else { 0 }
-        let fit = last_fit(c.tokenizer, c.chunk_size, text, start, bounds.at, next, guess)
+        let fit = last_fit(mut c.tokenizer, c.chunk_size, text, start, bounds.at, next, guess)
         let chosen: Fit = match fit {
             .Some(found) => found,
             .None => {
@@ -249,7 +248,7 @@ pub fn TokenChunker.chunk(c: TokenChunker, text: str) -> Vec<Chunk> fails { Erro
             j = j + 1
         }
         let next_before: Option<u64> = match tail_guess {
-            .Some(tg) => first_tail(c.tokenizer, text, end, bounds.at, tg, idx, overlap),
+            .Some(tg) => first_tail(mut c.tokenizer, text, end, bounds.at, tg, idx, overlap),
             .None => .None,
         }
         let resolved_before = match next_before {
