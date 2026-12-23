@@ -1,0 +1,68 @@
+namespace bonkie
+
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// A compiled set of delimiters, matched leftmost-first: the earliest match
+/// wins, and among matches at the same byte the one listed first wins.
+pub struct Delimiters {
+    patterns: Vec<str>,
+    first_table: Vec<bool>,
+}
+
+priv fn starts_with_at(hay: str, at: u64, pat: str) -> bool {
+    let plen = pat.len()
+    if at + plen > hay.len() {
+        return false
+    }
+    for i in 0..plen {
+        if hay.byte(at + i) != pat.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn Delimiters.new(patterns: Vec<str>) -> Delimiters {
+    let kept: Vec<str> = []
+    let table: Vec<bool> = Vec.with_capacity(256)
+    for _ in 0..256 {
+        table.push(false)
+    }
+    for i in 0..patterns.len() {
+        let p = patterns[i].clone()
+        if !p.is_empty() {
+            let first = p.byte(0).to_u64()
+            table[first] = true
+            kept.push(move p)
+        }
+    }
+    Delimiters {
+        patterns: move kept,
+        first_table: move table,
+    }
+}
+
+/// First match at or after `from` inside `hay[..limit]`, as `Span { start, end }`.
+pub fn Delimiters.find_in(d: Delimiters, hay: str, from: u64, limit: u64) -> Option<Span> {
+    if d.patterns.is_empty() {
+        return .None
+    }
+    let at = from
+    while at < limit {
+        let b = hay.byte(at).to_u64()
+        if d.first_table[b] {
+            for i in 0..d.patterns.len() {
+                let plen = d.patterns[i].len()
+                if at + plen <= limit && starts_with_at(hay, at, d.patterns[i]) {
+                    return .Some(Span { start: at, end: at + plen })
+                }
+            }
+        }
+        at = at + 1
+    }
+    .None
+}

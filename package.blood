@@ -1,0 +1,6 @@
+Package {
+    name: "bonkie"
+    version: "0.1.0"
+    entry: "bonkie.main"
+    deps: [Dep { name: "bigatoken", source: .Git { url: "https://github.com/bhavnicksm/bigatoken.git", tag: "v0.1.1" }, caps: [.Scheduler] }]
+}

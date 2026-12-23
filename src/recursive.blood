@@ -1,0 +1,241 @@
+namespace bonkie
+
+/// Splits text hierarchically using ordered delimiter levels, then merges
+/// neighboring pieces back up to `chunk_size`. Text that no level can split
+/// is cut at UTF-8 character boundaries.
+pub struct RecursiveChunker {
+    pub tokenizer: Tokenizer,
+    pub chunk_size: u64,
+    pub levels: Vec<Level>,
+    delims: Vec<Delimiters>,
+}
+
+priv fn compile_delims(levels: Vec<Level>) -> Vec<Delimiters> {
+    let out: Vec<Delimiters> = Vec.with_capacity(levels.len())
+    for i in 0..levels.len() {
+        out.push(Delimiters.new(levels[i].delimiters))
+    }
+    out
+}
+
+pub fn RecursiveChunker.new(move tokenizer: Tokenizer) -> RecursiveChunker {
+    let base = RecursiveChunker {
+        tokenizer: move tokenizer,
+        chunk_size: 2048,
+        levels: [],
+        delims: [],
+    }
+    base.with_levels(default_levels())
+}
+
+pub fn RecursiveChunker.with_chunk_size(
+    move c: RecursiveChunker,
+    chunk_size: u64,
+) -> RecursiveChunker {
+    c.chunk_size = chunk_size
+    move c
+}
+
+pub fn RecursiveChunker.with_levels(
+    move c: RecursiveChunker,
+    move levels: Vec<Level>,
+) -> RecursiveChunker {
+    c.delims = compile_delims(levels)
+    c.levels = move levels
+    move c
+}
+
+/// Byte spans that cover `text[start..end]` with no gaps: one per delimiter
+/// match, placing the delimiter on the side `include` specifies.
+pub fn split_pieces(
+    text: str,
+    start: u64,
+    end: u64,
+    delims: Delimiters,
+    include: Include,
+) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from = start
+    let cut = start
+    while true {
+        let found = delims.find_in(text, from, end)
+        let .Some(m) = found else {
+            break
+        }
+        let at = match include {
+            .Prev => m.end,
+            .Next => m.start,
+        }
+        if at > cut {
+            out.push(Span { start: cut, end: at })
+            cut = at
+        }
+        from = m.end
+    }
+    if cut < end {
+        out.push(Span { start: cut, end })
+    }
+    out
+}
+
+/// Greedy cut at UTF-8 character boundaries: finds the longest prefix that fits
+/// `chunk_size` by galloping forward from `first`, then bisecting. A single
+/// character over budget still becomes its own chunk so no codepoint is ever split.
+pub fn cut_by_chars(
+    mut tok: Tokenizer,
+    chunk_size: u64,
+    text: str,
+    start: u64,
+    end: u64,
+    mut out: Vec<Chunk>,
+) {
+    let bounds = char_ends(text, start, end)
+    let last = bounds.len() - 1
+    let from = start
+    let first: u64 = 0
+    while from < end {
+        let best: Option<Span> = .None
+        let lo = first
+        let hi = first
+        let step: u64 = 1
+        let n0 = tok.count_range(text, from, bounds[first])
+        if n0 <= chunk_size {
+            best = .Some(Span { start: first, end: n0 })
+            let cur = first
+            while true {
+                if step > last - cur {
+                    lo = cur + 1
+                    hi = last
+                    break
+                }
+                let probe = cur + step
+                let pn = tok.count_range(text, from, bounds[probe])
+                if pn > chunk_size {
+                    lo = cur + 1
+                    hi = probe - 1
+                    break
+                }
+                best = .Some(Span { start: probe, end: pn })
+                cur = probe
+                step = step * 2
+            }
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2
+                let mn = tok.count_range(text, from, bounds[mid])
+                if mn <= chunk_size {
+                    best = .Some(Span { start: mid, end: mn })
+                    lo = mid + 1
+                } else if mid == 0 {
+                    break
+                } else {
+                    hi = mid - 1
+                }
+            }
+        }
+        let chosen = match best {
+            .Some(b) => b,
+            .None => Span { start: first, end: n0 },
+        }
+        let idx = chosen.start
+        let count = chosen.end
+        out.push(make_chunk(text, from, bounds[idx], count))
+        from = bounds[idx]
+        first = idx + 1
+    }
+}
+
+priv fn recursive_split(
+    mut c: RecursiveChunker,
+    text: str,
+    start: u64,
+    end: u64,
+    count: Option<u64>,
+    level: u64,
+    mut out: Vec<Chunk>,
+) {
+    if count is .Some(n) && n <= c.chunk_size {
+        out.push(make_chunk(text, start, end, n))
+        return
+    }
+    if level >= c.levels.len() {
+        cut_by_chars(mut c.tokenizer, c.chunk_size, text, start, end, mut out)
+        return
+    }
+    let pieces = split_pieces(text, start, end, c.delims[level], c.levels[level].include)
+    if pieces.len() < 2 {
+        recursive_split(mut c, text, start, end, count, level + 1, mut out)
+        return
+    }
+    let counts: Vec<u64> = Vec.with_capacity(pieces.len())
+    for i in 0..pieces.len() {
+        let p = pieces[i]
+        if c.tokenizer.lower_bound(text, p.start, p.end) > c.chunk_size {
+            counts.push(std.u64.MAX)
+        } else {
+            counts.push(c.tokenizer.count_range(text, p.start, p.end))
+        }
+    }
+    let i: u64 = 0
+    while i < pieces.len() {
+        if counts[i] > c.chunk_size {
+            let child_count: Option<u64> = if counts[i] == std.u64.MAX { .None } else { .Some(counts[i]) }
+            recursive_split(
+                mut c,
+                text,
+                pieces[i].start,
+                pieces[i].end,
+                child_count,
+                level + 1,
+                mut out,
+            )
+            i = i + 1
+            continue
+        }
+        let j = i + 1
+        let sum = counts[i]
+        while j < pieces.len() && counts[j] <= c.chunk_size - sum {
+            sum = sum + counts[j]
+            j = j + 1
+        }
+        // A merged group can count differently from the sum of its parts.
+        while true {
+            let s = pieces[i].start
+            let e = pieces[j - 1].end
+            let real = if j - i == 1 {
+                counts[i]
+            } else {
+                c.tokenizer.count_range(text, s, e)
+            }
+            if real <= c.chunk_size {
+                out.push(make_chunk(text, s, e, real))
+                break
+            }
+            j = j - 1
+        }
+        i = j
+    }
+}
+
+pub fn RecursiveChunker.chunk(mut c: RecursiveChunker, text: str) -> Vec<Chunk> fails { Error } {
+    if c.chunk_size == 0 {
+        fail Error.Config { message: "chunk_size must be at least 1" }
+    }
+    for i in 0..c.levels.len() {
+        let ds = c.levels[i].delimiters
+        for j in 0..ds.len() {
+            if ds[j].is_empty() {
+                fail Error.Config { message: "delimiters cannot be empty" }
+            }
+        }
+    }
+    let chunks: Vec<Chunk> = []
+    if !text.is_empty() {
+        let init_count: Option<u64> = if c.tokenizer.lower_bound(text, 0, text.len()) > c.chunk_size {
+            .None
+        } else {
+            .Some(c.tokenizer.count(text))
+        }
+        recursive_split(mut c, text, 0, text.len(), init_count, 0, mut chunks)
+    }
+    chunks
+}

@@ -1,0 +1,221 @@
+namespace bonkie
+
+@derive(cli.Command)
+pub struct CliOptions {
+    @cli.Command(short: "c")
+    pub chunker: str = "recursive",
+    @cli.Command(short: "t")
+    pub tokenizer: str = "chars",
+    @cli.Command(short: "s")
+    pub chunk_size: u64 = 512,
+    @cli.Command(short: "o")
+    pub overlap: u64 = 0,
+    @cli.Command(short: "j")
+    pub json: bool = false,
+    @cli.Command(short: "f")
+    pub file: str = "",
+    @cli.Command(short: "v")
+    pub vocab: str = "",
+    @cli.Command(short: "e")
+    pub encode: bool = false,
+    @cli.Command(short: "d")
+    pub decode: bool = false,
+    @cli.Command(short: "m")
+    pub max_cache_mb: u64 = 0,
+}
+
+priv fn starts_with(s: str, prefix: str) -> bool {
+    if prefix.len() > s.len() {
+        return false
+    }
+    s[0..prefix.len()] == prefix
+}
+
+pub fn parse_tokenizer(
+    name: str,
+    vocab_path: str,
+    vocab_content: str,
+) -> Tokenizer fails { Error } {
+    if !vocab_path.is_empty() || !vocab_content.is_empty() {
+        return Tokenizer.from_vocab_content(vocab_path, vocab_content, name)?
+    }
+    if name == "chars" || name == "characters" {
+        return Tokenizer.characters()
+    }
+    if name == "words" {
+        return Tokenizer.words()
+    }
+    if name == "bytes" {
+        return Tokenizer.bytes()
+    }
+    if starts_with(name, "delim:") {
+        let sep = name[6..name.len()].clone()
+        return Tokenizer.delimiter(sep)?
+    }
+    if name == "gpt2" || name == "auto" {
+        return Tokenizer.gpt2()
+    }
+    if parse_biga_scheme(name) is .Some(_) {
+        fail Error.Config {
+            message: "scheme '$name' requires a --vocab <tokenizer.json|.tiktoken> file (or use -t gpt2 for built-in starter vocab)",
+        }
+    }
+    fail Error.Config {
+        message: "unknown tokenizer '$name' (expected: chars, words, bytes, delim:<sep>, gpt2, auto, or any bigatoken scheme with --vocab)",
+    }
+}
+
+pub fn run_chunker(opts: CliOptions, text: str, vocab_content: str) -> Vec<Chunk> fails { Error } {
+    let tok = parse_tokenizer(opts.tokenizer, opts.vocab, vocab_content)?
+    if opts.max_cache_mb > 0 {
+        tok.set_max_cache_bytes(opts.max_cache_mb * 1024 * 1024)
+    }
+    if opts.chunker == "recursive" {
+        let rc = RecursiveChunker.new(move tok).with_chunk_size(opts.chunk_size)
+        return rc.chunk(text)?
+    }
+    if opts.chunker == "token" {
+        let tc = TokenChunker.new(move tok)
+            .with_chunk_size(opts.chunk_size)
+            .with_overlap(.Tokens { count: opts.overlap })
+        return tc.chunk(text)?
+    }
+    if opts.chunker == "sentence" {
+        let sc = SentenceChunker.new(move tok).with_chunk_size(opts.chunk_size)
+        return sc.chunk(text)?
+    }
+    fail Error.Config {
+        message: "unknown chunker '${opts.chunker}' (expected: recursive, token, sentence)",
+    }
+}
+
+pub fn format_chunks(chunks: Vec<Chunk>, as_json: bool) -> str {
+    if as_json {
+        let encoded = std.json.encode(chunks)
+        return "$encoded\n"
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        out.push_str("--- chunk ")
+        out.push_u64(i)
+        out.push_str(" [")
+        out.push_u64(ch.start)
+        out.push_str("..")
+        out.push_u64(ch.end)
+        out.push_str("] (")
+        out.push_u64(ch.token_count)
+        out.push_str(" tokens) ---\n")
+        out.push_str(ch.text)
+        out.push_str("\n")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_encoded_tokens(
+    mut tok: Tokenizer,
+    text: str,
+    as_json: bool,
+) -> str needs { std.tasks.Tasks } fails { Error } {
+    let ids = tok.encode_parallel(text)?
+    if as_json {
+        let encoded = std.json.encode(ids)
+        return "$encoded\n"
+    }
+    let decoded = tok.decode(ids)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("vocab=")
+    out.push_u64(tok.vocab_size())
+    out.push_str(" tokens=")
+    out.push_u64(ids.len())
+    out.push_str(" roundtrip_bytes=")
+    out.push_u64(decoded.len())
+    out.push_str("\n[")
+    for i in 0..ids.len() {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        out.push_u64(ids[i].to_u64())
+    }
+    out.push_str("]\n")
+    out.to_str() ?? ""
+}
+
+priv fn read_input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !file.is_empty() {
+        return std.sys.Fs.read_text(file)?
+    }
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    buf.to_str()?
+}
+
+priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, cli.Usage, Error } {
+    let opts = cli.try_parse_env_as<CliOptions>("bonkie", "0.1.0")?
+    let text = read_input(opts.file)?
+    let vocab_content = if !opts.vocab.is_empty() {
+        std.sys.Fs.read_text(opts.vocab)?
+    } else {
+        ""
+    }
+    if opts.encode {
+        let tok_name = if opts.tokenizer == "chars" && opts.vocab.is_empty() {
+            "gpt2"
+        } else {
+            opts.tokenizer
+        }
+        let tok = parse_tokenizer(tok_name, opts.vocab, vocab_content)?
+        if opts.max_cache_mb > 0 {
+            tok.set_max_cache_bytes(opts.max_cache_mb * 1024 * 1024)
+        }
+        let rendered = format_encoded_tokens(mut tok, text, opts.json)?
+        std.sys.Stdio.write_out(rendered)?
+        return
+    }
+    if opts.decode {
+        let tok_name = if opts.tokenizer == "chars" && opts.vocab.is_empty() {
+            "gpt2"
+        } else {
+            opts.tokenizer
+        }
+        let tok = parse_tokenizer(tok_name, opts.vocab, vocab_content)?
+        let ids: Vec<u32> = try {
+            std.json.decode<Vec<u32>>(text)?
+        } catch {
+            _ => fail Error.Config { message: "decode input must be a JSON array of u32 token IDs" },
+        }
+        let decoded = tok.decode(ids)?
+        std.sys.Stdio.write_out(decoded)?
+        return
+    }
+    let chunks = run_chunker(opts, text, vocab_content)?
+    let rendered = format_chunks(chunks, opts.json)
+    std.sys.Stdio.write_out(rendered)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            run_cli()?
+            0
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bonkie: I/O error")
+                1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("bonkie: input is not valid UTF-8")
+                1
+            }
+            Error.Config { message } => {
+                std.sys.Stdio.eprintln("bonkie: config error: $message")
+                2
+            }
+            Error.Tokenizer { message } => {
+                std.sys.Stdio.eprintln("bonkie: tokenizer error: $message")
+                2
+            }
+            usage => cli.report(usage),
+        }
+    }
+}

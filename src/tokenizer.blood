@@ -1,0 +1,533 @@
+namespace bonkie
+
+@derive(Copy, Eq, Show)
+pub enum TokenizerKind {
+    Characters,
+    Words,
+    Bytes,
+    Delimiter,
+    Biga,
+}
+
+pub struct Tokenizer {
+    pub kind: TokenizerKind,
+    delimiter: str,
+    biga: bigatoken.BigaTokenizer,
+}
+
+priv fn map_biga_error(err: bigatoken.Error) -> Error {
+    match err {
+        bigatoken.Error.Vocab { message } => Error.Tokenizer { message: message.clone() },
+        bigatoken.Error.Decode { message } => Error.Tokenizer { message: message.clone() },
+        bigatoken.Error.Config { message } => Error.Config { message: message.clone() },
+    }
+}
+
+pub fn parse_biga_scheme(name: str) -> Option<bigatoken.PretokenizerType> {
+    if name == "gpt2" || name == "r50k" || name == "r50k_base" || name == "p50k" || name == "modernbert" {
+        return .Some(.Gpt2)
+    }
+    if name == "gpt4" || name == "cl100k" || name == "cl100k_base" || name == "llama3" || name == "phi4" {
+        return .Some(.Gpt4)
+    }
+    if name == "qwen2" || name == "qwen3" {
+        return .Some(.Qwen2)
+    }
+    if name == "qwen35" || name == "qwen3.5" {
+        return .Some(.Qwen35)
+    }
+    if name == "olmo3" || name == "olmo2" || name == "dolma2" {
+        return .Some(.Olmo3)
+    }
+    if name == "deepseek_v3" || name == "deepseek" || name == "deepseek_r1" {
+        return .Some(.DeepSeekV3)
+    }
+    if name == "o200k" || name == "o200k_base" || name == "gpt4o" || name == "gpt_oss" || name == "llama4" || name == "glm4" || name == "glm5" {
+        return .Some(.O200k)
+    }
+    if name == "nemotron" || name == "nemotron3" {
+        return .Some(.Nemotron)
+    }
+    if name == "nemotron_right_aligned" {
+        return .Some(.NemotronRightAligned)
+    }
+    if name == "kimi" || name == "kimi_k2" {
+        return .Some(.Kimi)
+    }
+    if name == "sentencepiece" || name == "spm" || name == "llama2" || name == "mistral" || name == "gemma" {
+        return .Some(.SentencePiece)
+    }
+    .None
+}
+
+pub fn Tokenizer.characters() -> Tokenizer {
+    Tokenizer {
+        kind: .Characters,
+        delimiter: "",
+        biga: bigatoken.BigaTokenizer.builtin_gpt2(),
+    }
+}
+
+pub fn Tokenizer.words() -> Tokenizer {
+    Tokenizer {
+        kind: .Words,
+        delimiter: "",
+        biga: bigatoken.BigaTokenizer.builtin_gpt2(),
+    }
+}
+
+pub fn Tokenizer.bytes() -> Tokenizer {
+    Tokenizer {
+        kind: .Bytes,
+        delimiter: "",
+        biga: bigatoken.BigaTokenizer.builtin_gpt2(),
+    }
+}
+
+pub fn Tokenizer.delimiter(sep: str) -> Tokenizer fails { Error } {
+    if sep.is_empty() {
+        fail Error.Config { message: "delimiter tokenizer separator cannot be empty" }
+    }
+    Tokenizer {
+        kind: .Delimiter,
+        delimiter: sep.clone(),
+        biga: bigatoken.BigaTokenizer.builtin_gpt2(),
+    }
+}
+
+pub fn Tokenizer.gpt2() -> Tokenizer {
+    Tokenizer {
+        kind: .Biga,
+        delimiter: "",
+        biga: bigatoken.BigaTokenizer.builtin_gpt2(),
+    }
+}
+
+pub fn Tokenizer.from_biga(move tok: bigatoken.BigaTokenizer) -> Tokenizer {
+    Tokenizer {
+        kind: .Biga,
+        delimiter: "",
+        biga: move tok,
+    }
+}
+
+pub fn Tokenizer.from_tiktoken(
+    content: str,
+    scheme: bigatoken.PretokenizerType,
+) -> Tokenizer fails { Error } {
+    try {
+        let bt = bigatoken.BigaTokenizer.from_tiktoken(content, scheme)?
+        Tokenizer.from_biga(move bt)
+    } catch {
+        err => fail map_biga_error(err),
+    }
+}
+
+pub fn Tokenizer.gpt2_from_tiktoken(content: str) -> Tokenizer fails { Error } {
+    Tokenizer.from_tiktoken(content, .Gpt2)?
+}
+
+pub fn Tokenizer.from_hf_json(
+    content: str,
+    scheme: bigatoken.PretokenizerType,
+) -> Tokenizer fails { Error } {
+    try {
+        let bt = bigatoken.BigaTokenizer.from_hf_json(content, scheme)?
+        Tokenizer.from_biga(move bt)
+    } catch {
+        err => fail map_biga_error(err),
+    }
+}
+
+pub fn Tokenizer.from_hf_json_auto(content: str) -> Tokenizer fails { Error } {
+    try {
+        let bt = bigatoken.BigaTokenizer.from_hf_json_auto(content)?
+        Tokenizer.from_biga(move bt)
+    } catch {
+        err => fail map_biga_error(err),
+    }
+}
+
+priv fn ends_with(s: str, suffix: str) -> bool {
+    if suffix.len() > s.len() {
+        return false
+    }
+    s[(s.len() - suffix.len())..s.len()] == suffix
+}
+
+/// Loads any `.json` (HuggingFace `tokenizer.json`) or `.tiktoken` vocab file with
+/// optional scheme (`"auto"` or any of bigatoken's 11 tokenizer schemes).
+pub fn Tokenizer.from_vocab_content(
+    vocab_path: str,
+    content: str,
+    scheme_name: str,
+) -> Tokenizer fails { Error } {
+    let is_json = ends_with(vocab_path, ".json")
+        || (!content.is_empty() && content.byte(0) == '{')
+    if is_json {
+        if scheme_name.is_empty() || scheme_name == "auto" || scheme_name == "chars" {
+            return Tokenizer.from_hf_json_auto(content)?
+        }
+        if parse_biga_scheme(scheme_name) is .Some(scheme) {
+            return Tokenizer.from_hf_json(content, scheme)?
+        }
+        fail Error.Config {
+            message: "unknown bigatoken scheme '$scheme_name'",
+        }
+    }
+    let scheme: bigatoken.PretokenizerType = if scheme_name.is_empty() || scheme_name == "auto" || scheme_name == "chars" {
+        .Gpt2
+    } else if parse_biga_scheme(scheme_name) is .Some(s) {
+        s
+    } else {
+        fail Error.Config {
+            message: "unknown bigatoken scheme '$scheme_name'",
+        }
+    }
+    Tokenizer.from_tiktoken(content, scheme)?
+}
+
+pub fn Tokenizer.vocab_size(tok: Tokenizer) -> u64 {
+    match tok.kind {
+        .Biga => tok.biga.vocab_size(),
+        .Bytes => 256,
+        .Characters => 1114112,
+        .Words => 0,
+        .Delimiter => 0,
+    }
+}
+
+pub fn Tokenizer.set_max_cache_bytes(mut tok: Tokenizer, max_bytes: u64) {
+    if tok.kind == .Biga {
+        tok.biga.set_max_cache_bytes(max_bytes)
+    }
+}
+
+pub fn Tokenizer.add_special_token(mut tok: Tokenizer, content: str, id: u32) {
+    if tok.kind == .Biga {
+        tok.biga.add_special_token(content, id)
+    }
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn is_ascii_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+}
+
+/// Byte offset one past each Unicode scalar value in `text[start..end]`.
+pub fn char_ends(text: str, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        at = at + d.len
+        out.push(at)
+    }
+    out
+}
+
+priv fn word_token_ends(text: str, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = start
+    while at < end {
+        let b = text.byte(at)
+        if is_ascii_space(b) {
+            at = at + 1
+            while at < end && is_ascii_space(text.byte(at)) {
+                at = at + 1
+            }
+            out.push(at)
+        } else if is_ascii_word(b) || b >= 128 {
+            let d = std.text.decode_char(text, at)
+            at = at + d.len
+            while at < end {
+                let nb = text.byte(at)
+                if is_ascii_word(nb) || nb >= 128 {
+                    let nd = std.text.decode_char(text, at)
+                    at = at + nd.len
+                } else {
+                    break
+                }
+            }
+            out.push(at)
+        } else {
+            at = at + 1
+            out.push(at)
+        }
+    }
+    out
+}
+
+priv fn count_words(text: str, start: u64, end: u64) -> u64 {
+    let n: u64 = 0
+    let at = start
+    while at < end {
+        let b = text.byte(at)
+        if is_ascii_space(b) {
+            at = at + 1
+            while at < end && is_ascii_space(text.byte(at)) {
+                at = at + 1
+            }
+            n = n + 1
+        } else if is_ascii_word(b) || b >= 128 {
+            let d = std.text.decode_char(text, at)
+            at = at + d.len
+            while at < end {
+                let nb = text.byte(at)
+                if is_ascii_word(nb) || nb >= 128 {
+                    let nd = std.text.decode_char(text, at)
+                    at = at + nd.len
+                } else {
+                    break
+                }
+            }
+            n = n + 1
+        } else {
+            at = at + 1
+            n = n + 1
+        }
+    }
+    n
+}
+
+priv fn delimiter_token_ends(text: str, start: u64, end: u64, sep: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if start >= end {
+        return out
+    }
+    let slen = sep.len()
+    let at = start
+    while at < end {
+        let found: Option<u64> = .None
+        let p = at
+        while p + slen <= end {
+            if std.text.matches_at(text, p, sep) {
+                found = .Some(p + slen)
+                break
+            }
+            let d = std.text.decode_char(text, p)
+            p = p + d.len
+        }
+        match found {
+            .Some(next_end) => {
+                out.push(next_end)
+                at = next_end
+            }
+            .None => {
+                out.push(end)
+                at = end
+            }
+        }
+    }
+    out
+}
+
+priv fn count_delimited(text: str, start: u64, end: u64, sep: str) -> u64 {
+    delimiter_token_ends(text, start, end, sep).len()
+}
+
+pub fn count_chars(text: str, start: u64, end: u64) -> u64 {
+    let n: u64 = 0
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        at = at + d.len
+        n = n + 1
+    }
+    n
+}
+
+priv fn slice_matches_bytes(text: str, at: u64, bs: Vec<u8>) -> bool {
+    if at + bs.len() > text.len() {
+        return false
+    }
+    for i in 0..bs.len() {
+        if text.byte(at + i) != bs[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn biga_token_ends(mut tok: bigatoken.BigaTokenizer, text: str) -> Vec<u64> {
+    let ids = tok.encode(text)
+    let out: Vec<u64> = Vec.with_capacity(ids.len())
+    let is_sp = tok.scheme == .SentencePiece
+    let cur: u64 = 0
+    let n = text.len()
+    for i in 0..ids.len() {
+        let single: Vec<u32> = [ids[i]]
+        let bs: Vec<u8> = tok.decode_bytes(single) ?? []
+        if is_sp && i > 0 && cur < n && text.byte(cur) == ' ' && slice_matches_bytes(text, cur + 1, bs) {
+            cur = cur + 1 + bs.len()
+        } else {
+            cur = cur + bs.len()
+        }
+        if cur > n {
+            cur = n
+        }
+        out.push(cur)
+    }
+    if n > 0 && (out.is_empty() || out[out.len() - 1] < n) {
+        out.push(n)
+    }
+    out
+}
+
+pub fn Tokenizer.count_range(mut tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
+    match tok.kind {
+        .Characters => count_chars(text, start, end),
+        .Words => count_words(text, start, end),
+        .Bytes => end - start,
+        .Delimiter => count_delimited(text, start, end, tok.delimiter),
+        .Biga => tok.biga.encode_range(text, start, end).len(),
+    }
+}
+
+pub fn Tokenizer.count(mut tok: Tokenizer, text: str) -> u64 {
+    match tok.kind {
+        .Biga => tok.biga.count(text),
+        _ => tok.count_range(text, 0, text.len()),
+    }
+}
+
+pub fn Tokenizer.lower_bound(tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
+    match tok.kind {
+        .Characters => count_chars(text, start, end),
+        .Words => count_words(text, start, end),
+        .Bytes => end - start,
+        .Delimiter => count_delimited(text, start, end, tok.delimiter),
+        .Biga => {
+            if start >= end {
+                return 0
+            }
+            if tok.biga.scheme == .SentencePiece {
+                return 1
+            }
+            1
+        }
+    }
+}
+
+pub fn Tokenizer.token_ends(mut tok: Tokenizer, text: str) -> Vec<u64> {
+    match tok.kind {
+        .Characters => char_ends(text, 0, text.len()),
+        .Words => word_token_ends(text, 0, text.len()),
+        .Bytes => {
+            let out: Vec<u64> = []
+            for i in 1..=text.len() {
+                out.push(i)
+            }
+            out
+        }
+        .Delimiter => delimiter_token_ends(text, 0, text.len(), tok.delimiter),
+        .Biga => biga_token_ends(mut tok.biga, text),
+    }
+}
+
+pub fn Tokenizer.encode(mut tok: Tokenizer, text: str) -> Vec<u32> fails { Error } {
+    match tok.kind {
+        .Biga => tok.biga.encode(text),
+        .Bytes => {
+            let out: Vec<u32> = Vec.with_capacity(text.len())
+            for i in 0..text.len() {
+                out.push(text.byte(i).to_u32())
+            }
+            out
+        }
+        .Characters => {
+            let out: Vec<u32> = []
+            let at: u64 = 0
+            while at < text.len() {
+                let d = std.text.decode_char(text, at)
+                let cp: u32 = d.c
+                out.push(cp)
+                at = at + d.len
+            }
+            out
+        }
+        .Words => fail Error.Config {
+            message: "words tokenizer has no numeric vocabulary IDs; use count/chunk or a bigatoken BPE/SentencePiece tokenizer",
+        },
+        .Delimiter => fail Error.Config {
+            message: "delimiter tokenizer has no numeric vocabulary IDs; use count/chunk or a bigatoken BPE/SentencePiece tokenizer",
+        },
+    }
+}
+
+pub fn Tokenizer.encode_parallel(
+    mut tok: Tokenizer,
+    text: str,
+) -> Vec<u32> needs { std.tasks.Tasks } fails { Error } {
+    match tok.kind {
+        .Biga => tok.biga.encode_parallel(text),
+        _ => tok.encode(text)?,
+    }
+}
+
+pub fn Tokenizer.decode(tok: Tokenizer, ids: Vec<u32>) -> str fails { Error } {
+    match tok.kind {
+        .Biga => {
+            try {
+                tok.biga.decode(ids)?
+            } catch {
+                err => fail map_biga_error(err),
+            }
+        }
+        .Bytes => {
+            let buf: Vec<u8> = Vec.with_capacity(ids.len())
+            for i in 0..ids.len() {
+                if ids[i] > 255 {
+                    fail Error.Tokenizer { message: "byte token id out of range 0..255" }
+                }
+                buf.push(ids[i].to_u8())
+            }
+            try {
+                std.text.from_utf8(buf)?
+            } catch {
+                _ => fail Error.Tokenizer { message: "decoded bytes are not valid UTF-8" },
+            }
+        }
+        .Characters => {
+            let buf: Vec<u8> = Vec.with_capacity(ids.len() * 2)
+            for i in 0..ids.len() {
+                let cp = ids[i]
+                if cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+                    fail Error.Tokenizer { message: "invalid Unicode scalar codepoint" }
+                }
+                if cp < 128 {
+                    buf.push(cp.to_u8())
+                } else if cp < 2048 {
+                    buf.push((192 | (cp >> 6)).to_u8())
+                    buf.push((128 | (cp & 63)).to_u8())
+                } else if cp < 65536 {
+                    buf.push((224 | (cp >> 12)).to_u8())
+                    buf.push((128 | ((cp >> 6) & 63)).to_u8())
+                    buf.push((128 | (cp & 63)).to_u8())
+                } else {
+                    buf.push((240 | (cp >> 18)).to_u8())
+                    buf.push((128 | ((cp >> 12) & 63)).to_u8())
+                    buf.push((128 | ((cp >> 6) & 63)).to_u8())
+                    buf.push((128 | (cp & 63)).to_u8())
+                }
+            }
+            try {
+                std.text.from_utf8(buf)?
+            } catch {
+                _ => fail Error.Tokenizer { message: "decoded characters are not valid UTF-8" },
+            }
+        }
+        .Words => fail Error.Config {
+            message: "words tokenizer does not support decode",
+        },
+        .Delimiter => fail Error.Config {
+            message: "delimiter tokenizer does not support decode",
+        },
+    }
+}
