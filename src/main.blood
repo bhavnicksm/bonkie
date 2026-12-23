@@ -20,8 +20,8 @@ pub struct CliOptions {
     pub encode: bool = false,
 }
 
-pub fn parse_tokenizer(name: str, vocab_content: str) -> Tokenizer fails { Error } {
-    if !vocab_content.is_empty() {
+pub fn parse_tokenizer(name: str, has_vocab: bool, vocab_content: str) -> Tokenizer fails { Error } {
+    if has_vocab {
         return Tokenizer.gpt2_from_tiktoken(vocab_content)?
     }
     if name == "gpt2" {
@@ -42,7 +42,7 @@ pub fn parse_tokenizer(name: str, vocab_content: str) -> Tokenizer fails { Error
 }
 
 pub fn run_chunker(opts: CliOptions, text: str, vocab_content: str) -> Vec<Chunk> fails { Error } {
-    let tok = parse_tokenizer(opts.tokenizer, vocab_content)?
+    let tok = parse_tokenizer(opts.tokenizer, !opts.vocab.is_empty(), vocab_content)?
     if opts.chunker == "recursive" {
         let rc = RecursiveChunker.new(move tok).with_chunk_size(opts.chunk_size)
         return rc.chunk(text)?
@@ -132,7 +132,7 @@ priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.s
         ""
     }
     if opts.encode {
-        let tok = if !vocab_content.is_empty() {
+        let tok = if !opts.vocab.is_empty() {
             Gpt2Tokenizer.from_tiktoken(vocab_content)?
         } else {
             Gpt2Tokenizer.builtin()

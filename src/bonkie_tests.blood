@@ -282,17 +282,40 @@ test "gpt2 tiktoken loader parses base64 vocab and merges" {
         b.push_u64(i)
         b.push_str("\n")
     }
-    // "ab" -> YWI=, " ab" -> IGFi
+    // "ab" -> YWI=, " ab" -> IGFi, ".." -> Li4=, "..." -> Li4u
     b.push_str("YWI= 256\n")
     b.push_str("IGFi 257\n")
+    b.push_str("Li4= 258\n")
+    b.push_str("Li4u 259\n")
     let content = b.to_str()?
     let tok = Gpt2Tokenizer.from_tiktoken(content)?
-    assert tok.vocab_size() == 258
-    let ids = tok.encode("ab ab")
-    assert ids.len() == 2
+    assert tok.vocab_size() == 260
+    let ids = tok.encode("ab ab...")
+    assert ids.len() == 3
     assert ids[0] == 256
     assert ids[1] == 257
-    assert tok.decode(ids)? == "ab ab"
+    assert ids[2] == 259
+    assert tok.decode(ids)? == "ab ab..."
+
+    // Incomplete tiktoken vocab (missing single-byte tokens) must fail instead of substituting 0
+    let incomplete_failed = try {
+        let _ = Gpt2Tokenizer.from_tiktoken("YQ== 0\n")?
+        false
+    } catch {
+        Error.Tokenizer { .. } => true,
+        Error.Config { .. } => false,
+    }
+    assert incomplete_failed
+
+    // Empty vocab file passed via --vocab must fail instead of falling back
+    let empty_vocab_failed = try {
+        let _ = parse_tokenizer("gpt2", true, "")?
+        false
+    } catch {
+        Error.Tokenizer { .. } => true,
+        Error.Config { .. } => false,
+    }
+    assert empty_vocab_failed
 }
 
 // ---------------------------------------------------------------------------
