@@ -882,22 +882,18 @@ pub fn Gpt2Tokenizer.from_tiktoken(content: str) -> Gpt2Tokenizer fails { Error 
     }
     for b in 0..256u64 {
         if byte_to_id[b] == NO_MERGE {
-            // Fill any unused/non-UTF-8 byte slots safely with 0 (matches GigaToken's ByteRemapping)
-            byte_to_id[b] = 0
+            fail Error.Tokenizer { message: "tiktoken vocabulary is missing a single-byte token" }
         }
     }
     // Reconstruct merge rules from rank-ordered multi-byte tokens:
-    // A token of length >= 2 with rank R was formed from the valid split (L, R_side)
-    // whose component IDs are both < R (preferring the lowest max(L, R_side), then L).
+    // Register every valid split (L, R_side) -> id where both component IDs < id,
+    // matching tiktoken's byte-pair merge semantics for all split paths.
     let rules: Vec<MergeRule> = []
     for id in 0..vocab_len {
         let bs = vocab_bytes[id]
         if bs.len() < 2 {
             continue
         }
-        let best_left = NO_MERGE
-        let best_right = NO_MERGE
-        let best_score = NO_MERGE
         for split in 1..bs.len() {
             let left_bs = bs.slice(0, split)
             let right_bs = bs.slice(split, bs.len())
@@ -905,21 +901,13 @@ pub fn Gpt2Tokenizer.from_tiktoken(content: str) -> Gpt2Tokenizer fails { Error 
             let rk = make_byte_key(right_bs)
             if vocab_inv.lookup(lk) is .Some(lid) && vocab_inv.lookup(rk) is .Some(rid) {
                 if lid.to_u64() < id && rid.to_u64() < id {
-                    let score = if lid > rid { lid } else { rid }
-                    if score < best_score {
-                        best_score = score
-                        best_left = lid
-                        best_right = rid
-                    }
+                    rules.push(MergeRule {
+                        left: lid,
+                        right: rid,
+                        merged: id.to_u32(),
+                    })
                 }
             }
-        }
-        if best_left != NO_MERGE {
-            rules.push(MergeRule {
-                left: best_left,
-                right: best_right,
-                merged: id.to_u32(),
-            })
         }
     }
     let table = PairRankTable.build(rules)
