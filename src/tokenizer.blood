@@ -1,0 +1,144 @@
+namespace bonkie
+
+@derive(Copy, Eq, Show)
+pub enum Tokenizer {
+    Characters,
+    Words,
+    Bytes,
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn is_ascii_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+}
+
+/// Byte offset one past each Unicode scalar value in `text[start..end]`.
+pub fn char_ends(text: str, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        at = at + d.len
+        out.push(at)
+    }
+    out
+}
+
+/// Token end byte offsets for `Tokenizer.Words` on `text[start..end]`.
+///
+/// Partitions text into pretoken-like spans:
+/// - contiguous word runs (ASCII alphanumeric/`_` or non-ASCII UTF-8 bytes),
+/// - contiguous whitespace runs, or
+/// - single ASCII punctuation/symbol bytes.
+/// Every byte belongs to exactly one token, so `count(s) >= 1` for non-empty `s`
+/// and every token end is a valid UTF-8 character boundary.
+priv fn word_token_ends(text: str, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = start
+    while at < end {
+        let b = text.byte(at)
+        if is_ascii_space(b) {
+            at = at + 1
+            while at < end && is_ascii_space(text.byte(at)) {
+                at = at + 1
+            }
+            out.push(at)
+        } else if is_ascii_word(b) || b >= 128 {
+            let d = std.text.decode_char(text, at)
+            at = at + d.len
+            while at < end {
+                let nb = text.byte(at)
+                if is_ascii_word(nb) || nb >= 128 {
+                    let nd = std.text.decode_char(text, at)
+                    at = at + nd.len
+                } else {
+                    break
+                }
+            }
+            out.push(at)
+        } else {
+            at = at + 1
+            out.push(at)
+        }
+    }
+    out
+}
+
+priv fn count_words(text: str, start: u64, end: u64) -> u64 {
+    let n: u64 = 0
+    let at = start
+    while at < end {
+        let b = text.byte(at)
+        if is_ascii_space(b) {
+            at = at + 1
+            while at < end && is_ascii_space(text.byte(at)) {
+                at = at + 1
+            }
+            n = n + 1
+        } else if is_ascii_word(b) || b >= 128 {
+            let d = std.text.decode_char(text, at)
+            at = at + d.len
+            while at < end {
+                let nb = text.byte(at)
+                if is_ascii_word(nb) || nb >= 128 {
+                    let nd = std.text.decode_char(text, at)
+                    at = at + nd.len
+                } else {
+                    break
+                }
+            }
+            n = n + 1
+        } else {
+            at = at + 1
+            n = n + 1
+        }
+    }
+    n
+}
+
+pub fn count_chars(text: str, start: u64, end: u64) -> u64 {
+    let n: u64 = 0
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        at = at + d.len
+        n = n + 1
+    }
+    n
+}
+
+pub fn Tokenizer.count_range(tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
+    match tok {
+        .Characters => count_chars(text, start, end),
+        .Words => count_words(text, start, end),
+        .Bytes => end - start,
+    }
+}
+
+pub fn Tokenizer.count(tok: Tokenizer, text: str) -> u64 {
+    tok.count_range(text, 0, text.len())
+}
+
+pub fn Tokenizer.lower_bound(tok: Tokenizer, text: str, start: u64, end: u64) -> u64 {
+    tok.count_range(text, start, end)
+}
+
+pub fn Tokenizer.token_ends(tok: Tokenizer, text: str) -> Vec<u64> {
+    match tok {
+        .Characters => char_ends(text, 0, text.len()),
+        .Words => word_token_ends(text, 0, text.len()),
+        .Bytes => {
+            let out: Vec<u64> = []
+            for i in 1..=text.len() {
+                out.push(i)
+            }
+            out
+        }
+    }
+}

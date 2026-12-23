@@ -1,0 +1,105 @@
+namespace bonkie
+
+/// Splits text on sentence boundaries and groups sentences into chunks up to
+/// `chunk_size`. Oversized single sentences fall back to UTF-8 character cuts
+/// so every Chonkie v2 guarantee holds.
+pub struct SentenceChunker {
+    pub tokenizer: Tokenizer,
+    pub chunk_size: u64,
+    pub delimiters: Vec<str>,
+    pub include: Include,
+    delims: Delimiters,
+}
+
+pub fn default_sentence_delimiters() -> Vec<str> {
+    [". ", "! ", "? ", "\n"]
+}
+
+pub fn SentenceChunker.new(tokenizer: Tokenizer) -> SentenceChunker {
+    let ds = default_sentence_delimiters()
+    let compiled = Delimiters.new(ds)
+    SentenceChunker {
+        tokenizer,
+        chunk_size: 2048,
+        delimiters: move ds,
+        include: .Prev,
+        delims: move compiled,
+    }
+}
+
+pub fn SentenceChunker.with_chunk_size(
+    move c: SentenceChunker,
+    chunk_size: u64,
+) -> SentenceChunker {
+    c.chunk_size = chunk_size
+    move c
+}
+
+pub fn SentenceChunker.with_delimiters(
+    move c: SentenceChunker,
+    move delimiters: Vec<str>,
+    include: Include,
+) -> SentenceChunker {
+    c.delims = Delimiters.new(delimiters)
+    c.delimiters = move delimiters
+    c.include = include
+    move c
+}
+
+pub fn SentenceChunker.chunk(c: SentenceChunker, text: str) -> Vec<Chunk> fails { Error } {
+    if c.chunk_size == 0 {
+        fail Error.Config { message: "chunk_size must be at least 1" }
+    }
+    for i in 0..c.delimiters.len() {
+        if c.delimiters[i].is_empty() {
+            fail Error.Config { message: "delimiters cannot be empty" }
+        }
+    }
+    let chunks: Vec<Chunk> = []
+    if text.is_empty() {
+        return chunks
+    }
+    let sentences = split_pieces(text, 0, text.len(), c.delims, c.include)
+    let counts: Vec<u64> = Vec.with_capacity(sentences.len())
+    for i in 0..sentences.len() {
+        let s = sentences[i]
+        counts.push(c.tokenizer.count_range(text, s.start, s.end))
+    }
+    let i: u64 = 0
+    while i < sentences.len() {
+        if counts[i] > c.chunk_size {
+            cut_by_chars(
+                c.tokenizer,
+                c.chunk_size,
+                text,
+                sentences[i].start,
+                sentences[i].end,
+                mut chunks,
+            )
+            i = i + 1
+            continue
+        }
+        let j = i + 1
+        let sum = counts[i]
+        while j < sentences.len() && counts[j] <= c.chunk_size - sum {
+            sum = sum + counts[j]
+            j = j + 1
+        }
+        while true {
+            let s = sentences[i].start
+            let e = sentences[j - 1].end
+            let real = if j - i == 1 {
+                counts[i]
+            } else {
+                c.tokenizer.count_range(text, s, e)
+            }
+            if real <= c.chunk_size {
+                chunks.push(make_chunk(text, s, e, real))
+                break
+            }
+            j = j - 1
+        }
+        i = j
+    }
+    chunks
+}

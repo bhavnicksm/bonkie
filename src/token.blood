@@ -1,0 +1,264 @@
+namespace bonkie
+
+priv struct Bounds {
+    at: Vec<u64>,
+    tokens: Vec<u64>,
+}
+
+@derive(Copy)
+priv struct Fit {
+    idx: u64,
+    count: u64,
+}
+
+/// Splits text into fixed-size token windows with optional overlap.
+@derive(Copy)
+pub struct TokenChunker {
+    pub tokenizer: Tokenizer,
+    pub chunk_size: u64,
+    pub overlap: Overlap,
+}
+
+pub fn TokenChunker.new(tokenizer: Tokenizer) -> TokenChunker {
+    TokenChunker {
+        tokenizer,
+        chunk_size: 2048,
+        overlap: .Tokens { count: 0 },
+    }
+}
+
+pub fn TokenChunker.with_chunk_size(move c: TokenChunker, chunk_size: u64) -> TokenChunker {
+    c.chunk_size = chunk_size
+    move c
+}
+
+pub fn TokenChunker.with_overlap(move c: TokenChunker, overlap: Overlap) -> TokenChunker {
+    c.overlap = overlap
+    move c
+}
+
+priv fn overlap_tokens(c: TokenChunker) -> u64 fails { Error } {
+    if c.chunk_size == 0 {
+        fail Error.Config { message: "chunk_size must be at least 1" }
+    }
+    let n: u64 = match c.overlap {
+        .Tokens { count } => count,
+        .Fraction { ratio } => {
+            if ratio >= 0.0 && ratio < 1.0 {
+                (ratio * c.chunk_size.to_f64()).to_u64()
+            } else {
+                fail Error.Config {
+                    message: "chunk_overlap fraction must be in [0, 1)",
+                }
+            }
+        }
+    }
+    if n >= c.chunk_size {
+        fail Error.Config {
+            message: "chunk_overlap must be less than chunk_size",
+        }
+    }
+    n
+}
+
+priv fn compute_bounds(tok: Tokenizer, text: str) -> Bounds {
+    let ends = tok.token_ends(text)
+    let at: Vec<u64> = Vec.with_capacity(ends.len())
+    let tokens: Vec<u64> = Vec.with_capacity(ends.len())
+    let last_at: u64 = 0
+    for i in 0..ends.len() {
+        let end = ends[i]
+        while end > 0 && !text.is_char_boundary(end) {
+            end = end - 1
+        }
+        if end > last_at {
+            at.push(end)
+            tokens.push(i + 1)
+            last_at = end
+        }
+    }
+    Bounds {
+        at: move at,
+        tokens: move tokens,
+    }
+}
+
+priv fn partition_point_le(xs: Vec<u64>, budget: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] <= budget {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn last_fit(
+    tok: Tokenizer,
+    chunk_size: u64,
+    text: str,
+    start: u64,
+    bounds: Vec<u64>,
+    first: u64,
+    guess: u64,
+) -> Option<Fit> {
+    let last = bounds.len() - 1
+    let g = std.num.clamp(guess, first, last)
+    let n = tok.count_range(text, start, bounds[g])
+    if n == chunk_size || (n < chunk_size && g == last) {
+        return .Some(Fit { idx: g, count: n })
+    }
+    let best: Option<Fit> = .None
+    let lo: u64 = 0
+    let hi: u64 = 0
+    if n < chunk_size {
+        best = .Some(Fit { idx: g, count: n })
+        let step: u64 = 1
+        while true {
+            let cur_idx = match best {
+                .Some(b) => b.idx,
+                .None => g,
+            }
+            if step > last - cur_idx {
+                lo = cur_idx + 1
+                hi = last
+                break
+            }
+            let probe = cur_idx + step
+            let pn = tok.count_range(text, start, bounds[probe])
+            if pn > chunk_size {
+                lo = cur_idx + 1
+                hi = probe - 1
+                break
+            }
+            best = .Some(Fit { idx: probe, count: pn })
+            step = step * 2
+        }
+    } else {
+        let fail_idx = g
+        let step: u64 = 1
+        while true {
+            if fail_idx == first {
+                return .None
+            }
+            let probe = if fail_idx > step { fail_idx - step } else { 0 }
+            let clamped = std.num.max(probe, first)
+            let pn = tok.count_range(text, start, bounds[clamped])
+            if pn <= chunk_size {
+                best = .Some(Fit { idx: clamped, count: pn })
+                lo = clamped + 1
+                hi = fail_idx - 1
+                break
+            }
+            fail_idx = clamped
+            step = step * 2
+        }
+    }
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        let mn = tok.count_range(text, start, bounds[mid])
+        if mn <= chunk_size {
+            best = .Some(Fit { idx: mid, count: mn })
+            lo = mid + 1
+        } else if mid == 0 {
+            break
+        } else {
+            hi = mid - 1
+        }
+    }
+    best
+}
+
+priv fn first_tail(
+    tok: Tokenizer,
+    text: str,
+    end: u64,
+    at: Vec<u64>,
+    guess: u64,
+    idx: u64,
+    overlap: u64,
+) -> Option<u64> {
+    let j = guess
+    while j < idx {
+        if tok.count_range(text, at[j], end) <= overlap {
+            return .Some(j)
+        }
+        j = j + 1
+    }
+    .None
+}
+
+pub fn TokenChunker.chunk(c: TokenChunker, text: str) -> Vec<Chunk> fails { Error } {
+    let overlap = overlap_tokens(c)?
+    let chunks: Vec<Chunk> = []
+    if text.is_empty() {
+        return chunks
+    }
+    let bounds = compute_bounds(c.tokenizer, text)
+    let start: u64 = 0
+    let before: Option<u64> = .None
+    let next: u64 = 0
+    while true {
+        let before_toks = match before {
+            .Some(b) => bounds.tokens[b],
+            .None => 0,
+        }
+        let budget = before_toks + c.chunk_size
+        let pp = partition_point_le(bounds.tokens, budget)
+        let guess = if pp > 0 { pp - 1 } else { 0 }
+        let fit = last_fit(c.tokenizer, c.chunk_size, text, start, bounds.at, next, guess)
+        let chosen: Fit = match fit {
+            .Some(found) => found,
+            .None => {
+                let drop_overlap = match before {
+                    .Some(b) => b + 1 < next,
+                    .None => false,
+                }
+                if drop_overlap {
+                    start = bounds.at[next - 1]
+                    before = .Some(next - 1)
+                    continue
+                }
+                Fit {
+                    idx: next,
+                    count: c.tokenizer.count_range(text, start, bounds.at[next]),
+                }
+            }
+        }
+        let idx = chosen.idx
+        let end = bounds.at[idx]
+        chunks.push(make_chunk(text, start, end, chosen.count))
+        if end == text.len() {
+            return chunks
+        }
+        let from = match before {
+            .Some(b) => b + 1,
+            .None => 0,
+        }
+        let tail_guess: Option<u64> = .None
+        let j = from
+        while j < idx {
+            if bounds.tokens[idx] - bounds.tokens[j] <= overlap {
+                tail_guess = .Some(j)
+                break
+            }
+            j = j + 1
+        }
+        let next_before: Option<u64> = match tail_guess {
+            .Some(tg) => first_tail(c.tokenizer, text, end, bounds.at, tg, idx, overlap),
+            .None => .None,
+        }
+        let resolved_before = match next_before {
+            .Some(nb) => nb,
+            .None => idx,
+        }
+        before = .Some(resolved_before)
+        start = bounds.at[resolved_before]
+        next = idx + 1
+    }
+    chunks
+}

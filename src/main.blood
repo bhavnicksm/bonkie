@@ -1,0 +1,118 @@
+namespace bonkie
+
+@derive(cli.Command)
+pub struct CliOptions {
+    @cli.Command(short: "c")
+    pub chunker: str = "recursive",
+    @cli.Command(short: "t")
+    pub tokenizer: str = "chars",
+    @cli.Command(short: "s")
+    pub chunk_size: u64 = 512,
+    @cli.Command(short: "o")
+    pub overlap: u64 = 0,
+    @cli.Command(short: "j")
+    pub json: bool = false,
+    @cli.Command(short: "f")
+    pub file: str = "",
+}
+
+pub fn parse_tokenizer(name: str) -> Tokenizer fails { Error } {
+    if name == "chars" || name == "characters" {
+        return .Characters
+    }
+    if name == "words" {
+        return .Words
+    }
+    if name == "bytes" {
+        return .Bytes
+    }
+    fail Error.Config {
+        message: "unknown tokenizer '$name' (expected: chars, words, bytes)",
+    }
+}
+
+pub fn run_chunker(opts: CliOptions, text: str) -> Vec<Chunk> fails { Error } {
+    let tok = parse_tokenizer(opts.tokenizer)?
+    if opts.chunker == "recursive" {
+        return RecursiveChunker.new(tok).with_chunk_size(opts.chunk_size).chunk(text)?
+    }
+    if opts.chunker == "token" {
+        return TokenChunker.new(tok)
+            .with_chunk_size(opts.chunk_size)
+            .with_overlap(.Tokens { count: opts.overlap })
+            .chunk(text)?
+    }
+    if opts.chunker == "sentence" {
+        return SentenceChunker.new(tok).with_chunk_size(opts.chunk_size).chunk(text)?
+    }
+    fail Error.Config {
+        message: "unknown chunker '${opts.chunker}' (expected: recursive, token, sentence)",
+    }
+}
+
+pub fn format_chunks(chunks: Vec<Chunk>, as_json: bool) -> str {
+    if as_json {
+        let encoded = std.json.encode(chunks)
+        return "$encoded\n"
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        out.push_str("--- chunk ")
+        out.push_u64(i)
+        out.push_str(" [")
+        out.push_u64(ch.start)
+        out.push_str("..")
+        out.push_u64(ch.end)
+        out.push_str("] (")
+        out.push_u64(ch.token_count)
+        out.push_str(" tokens) ---\n")
+        out.push_str(ch.text)
+        out.push_str("\n")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn read_input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !file.is_empty() {
+        return std.sys.Fs.read_text(file)?
+    }
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    buf.to_str()?
+}
+
+priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, cli.Usage, Error } {
+    let opts = cli.try_parse_env_as<CliOptions>("bonkie", "0.1.0")?
+    let text = read_input(opts.file)?
+    let chunks = run_chunker(opts, text)?
+    let rendered = format_chunks(chunks, opts.json)
+    std.sys.Stdio.write_out(rendered)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run_cli()?
+            0
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bonkie: I/O error")
+                1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("bonkie: input is not valid UTF-8")
+                1
+            }
+            Error.Config { message } => {
+                std.sys.Stdio.eprintln("bonkie: config error: $message")
+                2
+            }
+            Error.Tokenizer { message } => {
+                std.sys.Stdio.eprintln("bonkie: tokenizer error: $message")
+                2
+            }
+            usage => cli.report(usage),
+        }
+    }
+}

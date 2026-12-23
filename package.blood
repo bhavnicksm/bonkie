@@ -1,0 +1,5 @@
+Package {
+    name: "bonkie"
+    version: "0.1.0"
+    entry: "bonkie.main"
+}

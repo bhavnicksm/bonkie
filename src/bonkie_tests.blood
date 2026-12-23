@@ -1,0 +1,484 @@
+namespace bonkie
+
+// ---------------------------------------------------------------------------
+// Chonkie v2's 5 correctness guarantees
+// ---------------------------------------------------------------------------
+
+priv fn check_rebuilds_source(source: str, chunks: Vec<Chunk>) -> bool {
+    let at: u64 = 0
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        if ch.text.is_empty() {
+            return false
+        }
+        let end = at + ch.text.len()
+        if end > source.len() {
+            return false
+        }
+        if source[at..end] != ch.text {
+            return false
+        }
+        at = end
+    }
+    at == source.len()
+}
+
+priv fn check_offsets_slice_source(source: str, chunks: Vec<Chunk>) -> bool {
+    let at: u64 = 0
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        if ch.start != at {
+            return false
+        }
+        if ch.end < ch.start || ch.end > source.len() {
+            return false
+        }
+        if !source.is_char_boundary(ch.start) || !source.is_char_boundary(ch.end) {
+            return false
+        }
+        if source[ch.start..ch.end] != ch.text {
+            return false
+        }
+        at = ch.end
+    }
+    at == source.len()
+}
+
+priv fn check_overlaps_slice_source(
+    source: str,
+    chunks: Vec<Chunk>,
+    tok: Tokenizer,
+    overlap: u64,
+) -> bool {
+    if source.is_empty() {
+        return chunks.is_empty()
+    }
+    if chunks.is_empty() {
+        return false
+    }
+    let prev_start: Option<u64> = .None
+    let prev_end: u64 = 0
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        if ch.text.is_empty() || ch.end <= ch.start || ch.end > source.len() {
+            return false
+        }
+        if !source.is_char_boundary(ch.start) || !source.is_char_boundary(ch.end) {
+            return false
+        }
+        if source[ch.start..ch.end] != ch.text {
+            return false
+        }
+        match prev_start {
+            .None => {
+                if ch.start != 0 {
+                    return false
+                }
+            }
+            .Some(ps) => {
+                if ch.start <= ps || ch.start > prev_end || ch.end <= prev_end {
+                    return false
+                }
+                if ch.start < prev_end {
+                    let shared = tok.count_range(source, ch.start, prev_end)
+                    if shared > overlap {
+                        return false
+                    }
+                }
+            }
+        }
+        prev_start = .Some(ch.start)
+        prev_end = ch.end
+    }
+    prev_end == source.len()
+}
+
+priv fn check_token_counts_exact(
+    chunks: Vec<Chunk>,
+    tok: Tokenizer,
+    chunk_size: u64,
+) -> bool {
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        let actual = tok.count(ch.text)
+        if ch.token_count != actual {
+            return false
+        }
+        if actual > chunk_size && count_chars(ch.text, 0, ch.text.len()) > 1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn check_same_chunks(a: Vec<Chunk>, b: Vec<Chunk>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn check_char_boundaries(source: str, chunks: Vec<Chunk>) -> bool {
+    for i in 0..chunks.len() {
+        let ch = chunks[i]
+        if !source.is_char_boundary(ch.start) || !source.is_char_boundary(ch.end) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn test_corpus() -> Vec<str> {
+    [
+        "",
+        "a",
+        "hello world",
+        "First paragraph.\n\nSecond paragraph.\n\nThird.",
+        "alpha beta  gamma   delta\tepsilon\n zeta",
+        "One. Two! Three? Four... Five—six; seven: eight, nine.",
+        "Supercalifragilisticexpialidocious",
+        "café naïve résumé — 🦛🧛🩸 日本語テスト",
+        "Line 1\r\nLine 2\r\n\r\nLine 3\rLine 4\nLine 5",
+        "   \n\n  \t  ",
+    ]
+}
+
+priv fn all_tokenizers() -> Vec<Tokenizer> {
+    [.Characters, .Words, .Bytes]
+}
+
+// ---------------------------------------------------------------------------
+// Delimiter search tests
+// ---------------------------------------------------------------------------
+
+priv fn bytes_match_at(hay: str, at: u64, pat: str) -> bool {
+    if at + pat.len() > hay.len() {
+        return false
+    }
+    for i in 0..pat.len() {
+        if hay.byte(at + i) != pat.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn naive_find(patterns: Vec<str>, hay: str, from: u64) -> Option<Span> {
+    let at = from
+    while at < hay.len() {
+        for i in 0..patterns.len() {
+            let p = patterns[i]
+            if !p.is_empty() && bytes_match_at(hay, at, p) {
+                return .Some(Span { start: at, end: at + p.len() })
+            }
+        }
+        at = at + 1
+    }
+    .None
+}
+
+test "delimiters match brute force leftmost-first" {
+    let sets: Vec<Vec<str>> = [
+        [],
+        [" "],
+        ["\n\n", "\n"],
+        ["\n", "\n\n"],
+        ["\r\n", "\n", "\r"],
+        [". ", "! ", "? "],
+        ["...", ".", "(", ")", ",", "—", "-", "'"],
+    ]
+    let sample = "a. b! c? d\r\ne\n\nf\ng...h(i)—j-k'l"
+    let checks: u64 = 0
+    for si in 0..sets.len() {
+        let pats = sets[si]
+        let d = Delimiters.new(pats)
+        let from: u64 = 0
+        while true {
+            let got = d.find_in(sample, from, sample.len())
+            let want = naive_find(pats, sample, from)
+            assert got == want
+            checks = checks + 1
+            let .Some(m) = got else {
+                break
+            }
+            from = m.end
+        }
+    }
+    assert checks > 0
+}
+
+// ---------------------------------------------------------------------------
+// RecursiveChunker tests (all 5 guarantees + edge cases)
+// ---------------------------------------------------------------------------
+
+test "recursive chunker holds all 5 guarantees across corpus and tokenizers" {
+    let corpus = test_corpus()
+    let toks = all_tokenizers()
+    let sizes: Vec<u64> = [1, 2, 7, 32, 128]
+    let next_levels: Vec<Level> = []
+    let defs = default_levels()
+    for i in 0..defs.len() {
+        next_levels.push(make_level(defs[i].delimiters.clone(), .Next))
+    }
+    let layouts: Vec<Vec<Level>> = [default_levels(), move next_levels, []]
+
+    for ti in 0..toks.len() {
+        let tok = toks[ti]
+        for li in 0..layouts.len() {
+            for si in 0..sizes.len() {
+                let sz = sizes[si]
+                let chunker = RecursiveChunker.new(tok)
+                    .with_chunk_size(sz)
+                    .with_levels(layouts[li].clone())
+                for ci in 0..corpus.len() {
+                    let text = corpus[ci]
+                    let chunks = chunker.chunk(text)?
+                    let again = chunker.chunk(text)?
+                    assert check_rebuilds_source(text, chunks)
+                    assert check_offsets_slice_source(text, chunks)
+                    assert check_token_counts_exact(chunks, tok, sz)
+                    assert check_same_chunks(chunks, again)
+                    assert check_char_boundaries(text, chunks)
+                }
+            }
+        }
+    }
+}
+
+test "recursive chunker keeps paragraphs whole when they fit" {
+    let text = "First paragraph.\n\nSecond paragraph.\n\nThird."
+    let chunks = RecursiveChunker.new(.Characters).with_chunk_size(20).chunk(text)?
+    assert chunks.len() == 3
+    assert chunks[0].text == "First paragraph.\n\n"
+    assert chunks[1].text == "Second paragraph.\n\n"
+    assert chunks[2].text == "Third."
+}
+
+test "recursive chunker keeps whitespace at split points" {
+    let text = "alpha beta  gamma   delta\tepsilon\n zeta"
+    let chunks = RecursiveChunker.new(.Characters).with_chunk_size(6).chunk(text)?
+    assert check_rebuilds_source(text, chunks)
+    assert check_offsets_slice_source(text, chunks)
+}
+
+test "recursive chunker empty text and bad config" {
+    let empty = RecursiveChunker.new(.Characters).chunk("")?
+    assert empty.is_empty()
+
+    let zero_failed = try {
+        let _ = RecursiveChunker.new(.Characters).with_chunk_size(0).chunk("hi")?
+        false
+    } catch {
+        Error.Config { .. } => true,
+        Error.Tokenizer { .. } => false,
+    }
+    assert zero_failed
+
+    let empty_delim_failed = try {
+        let _ = RecursiveChunker.new(.Characters)
+            .with_levels([make_level([""], .Prev)])
+            .chunk("hi")?
+        false
+    } catch {
+        Error.Config { .. } => true,
+        Error.Tokenizer { .. } => false,
+    }
+    assert empty_delim_failed
+}
+
+// ---------------------------------------------------------------------------
+// TokenChunker tests (all 5 guarantees + overlap + edge cases)
+// ---------------------------------------------------------------------------
+
+test "token chunker holds all 5 guarantees across corpus, overlaps, and tokenizers" {
+    let corpus = test_corpus()
+    let toks = all_tokenizers()
+    let sizes: Vec<u64> = [1, 2, 7, 32, 128]
+    let overlaps: Vec<Overlap> = [
+        .Tokens { count: 0 },
+        .Fraction { ratio: 0.25 },
+        .Fraction { ratio: 0.5 },
+    ]
+
+    for ti in 0..toks.len() {
+        let tok = toks[ti]
+        for oi in 0..overlaps.len() {
+            let ov = overlaps[oi]
+            for si in 0..sizes.len() {
+                let sz = sizes[si]
+                let ov_tokens: u64 = match ov {
+                    .Tokens { count } => count,
+                    .Fraction { ratio } => (ratio * sz.to_f64()).to_u64(),
+                }
+                let chunker = TokenChunker.new(tok).with_chunk_size(sz).with_overlap(ov)
+                for ci in 0..corpus.len() {
+                    let text = corpus[ci]
+                    let chunks = chunker.chunk(text)?
+                    let again = chunker.chunk(text)?
+                    if ov_tokens == 0 {
+                        assert check_rebuilds_source(text, chunks)
+                        assert check_offsets_slice_source(text, chunks)
+                    } else {
+                        assert check_overlaps_slice_source(text, chunks, tok, ov_tokens)
+                    }
+                    assert check_token_counts_exact(chunks, tok, sz)
+                    assert check_same_chunks(chunks, again)
+                    assert check_char_boundaries(text, chunks)
+                }
+            }
+        }
+    }
+}
+
+test "token chunker rejects invalid config" {
+    let zero_sz = try {
+        let _ = TokenChunker.new(.Characters).with_chunk_size(0).chunk("hi")?
+        false
+    } catch {
+        Error.Config { .. } => true,
+        Error.Tokenizer { .. } => false,
+    }
+    assert zero_sz
+
+    let bad_ov = try {
+        let _ = TokenChunker.new(.Characters)
+            .with_chunk_size(4)
+            .with_overlap(.Tokens { count: 4 })
+            .chunk("hello world")?
+        false
+    } catch {
+        Error.Config { .. } => true,
+        Error.Tokenizer { .. } => false,
+    }
+    assert bad_ov
+
+    let bad_frac = try {
+        let _ = TokenChunker.new(.Characters)
+            .with_chunk_size(4)
+            .with_overlap(.Fraction { ratio: 1.0 })
+            .chunk("hello world")?
+        false
+    } catch {
+        Error.Config { .. } => true,
+        Error.Tokenizer { .. } => false,
+    }
+    assert bad_frac
+}
+
+// ---------------------------------------------------------------------------
+// SentenceChunker tests
+// ---------------------------------------------------------------------------
+
+test "sentence chunker groups sentences and holds all 5 guarantees" {
+    let text = "Hello world. How are you? I am bonkie! Let us chunk."
+    let chunks = SentenceChunker.new(.Characters).with_chunk_size(30).chunk(text)?
+    assert chunks.len() == 2
+    assert chunks[0].text == "Hello world. How are you? "
+    assert chunks[1].text == "I am bonkie! Let us chunk."
+    assert check_rebuilds_source(text, chunks)
+    assert check_offsets_slice_source(text, chunks)
+    assert check_token_counts_exact(chunks, .Characters, 30)
+
+    let corpus = test_corpus()
+    let toks = all_tokenizers()
+    let sizes: Vec<u64> = [1, 4, 16, 64]
+    for ti in 0..toks.len() {
+        let tok = toks[ti]
+        for si in 0..sizes.len() {
+            let sz = sizes[si]
+            let sc = SentenceChunker.new(tok).with_chunk_size(sz)
+            for ci in 0..corpus.len() {
+                let s = corpus[ci]
+                let cs = sc.chunk(s)?
+                assert check_rebuilds_source(s, cs)
+                assert check_offsets_slice_source(s, cs)
+                assert check_token_counts_exact(cs, tok, sz)
+                assert check_char_boundaries(s, cs)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI & JSON serialization tests
+// ---------------------------------------------------------------------------
+
+test "cli parser and json output roundtrip" {
+    let opts = cli.parse<CliOptions>(["-c", "token", "-t", "words", "-s", "3", "-o", "1", "--json"])?
+    assert opts.chunker == "token"
+    assert opts.tokenizer == "words"
+    assert opts.chunk_size == 3
+    assert opts.overlap == 1
+    assert opts.json
+
+    let chunks = run_chunker(opts, "blood bonkie chunks fast")?
+    let json = std.json.encode(chunks)
+    let decoded = std.json.decode<Vec<Chunk>>(json)?
+    assert check_same_chunks(chunks, decoded)
+}
+
+// ---------------------------------------------------------------------------
+// Property-based tests (Blood seeded Tape + automatic shrinking)
+// ---------------------------------------------------------------------------
+
+priv fn gen_text(mut random: std.Tape) -> str {
+    let atoms: Vec<str> = [
+        "a", "b", " ", "  ", "\n", "\n\n", ". ", "! ", "? ", ",", "—", "é", "🦛", "🩸", "foo", "bar",
+    ]
+    let len = random.pick(40)
+    let buf = std.bytes.Bytes.new()
+    for _ in 0..len {
+        let idx = random.pick(atoms.len())
+        buf.push_str(atoms[idx])
+    }
+    buf.to_str() ?? ""
+}
+
+test "property: recursive chunker preserves all invariants" (seed: u64, mut random: std.Tape) {
+    let text = gen_text(mut random)
+    let sz = random.pick(32) + 1
+    let toks = all_tokenizers()
+    let tok = toks[random.pick(toks.len())]
+    let chunks = RecursiveChunker.new(tok).with_chunk_size(sz).chunk(text)?
+    assert check_rebuilds_source(text, chunks)
+    assert check_offsets_slice_source(text, chunks)
+    assert check_token_counts_exact(chunks, tok, sz)
+    assert check_char_boundaries(text, chunks)
+}
+
+test "property: token chunker preserves all invariants with overlap" (seed: u64, mut random: std.Tape) {
+    let text = gen_text(mut random)
+    let sz = random.pick(32) + 1
+    let ov = random.pick(sz)
+    let toks = all_tokenizers()
+    let tok = toks[random.pick(toks.len())]
+    let chunks = TokenChunker.new(tok)
+        .with_chunk_size(sz)
+        .with_overlap(.Tokens { count: ov })
+        .chunk(text)?
+    if ov == 0 {
+        assert check_rebuilds_source(text, chunks)
+        assert check_offsets_slice_source(text, chunks)
+    } else {
+        assert check_overlaps_slice_source(text, chunks, tok, ov)
+    }
+    assert check_token_counts_exact(chunks, tok, sz)
+    assert check_char_boundaries(text, chunks)
+}
+
+test "property: sentence chunker preserves all invariants" (seed: u64, mut random: std.Tape) {
+    let text = gen_text(mut random)
+    let sz = random.pick(32) + 1
+    let toks = all_tokenizers()
+    let tok = toks[random.pick(toks.len())]
+    let chunks = SentenceChunker.new(tok).with_chunk_size(sz).chunk(text)?
+    assert check_rebuilds_source(text, chunks)
+    assert check_offsets_slice_source(text, chunks)
+    assert check_token_counts_exact(chunks, tok, sz)
+    assert check_char_boundaries(text, chunks)
+}

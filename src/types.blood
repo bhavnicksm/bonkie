@@ -1,0 +1,61 @@
+namespace bonkie
+
+@derive(std.Json, Eq, Show)
+pub struct Chunk {
+    pub text: str,
+    pub start: u64,
+    pub end: u64,
+    pub token_count: u64,
+}
+
+pub fn make_chunk(source: str, start: u64, end: u64, token_count: u64) -> Chunk {
+    Chunk {
+        text: source[start..end].clone(),
+        start,
+        end,
+        token_count,
+    }
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    Config { message: str },
+    Tokenizer { message: str },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Include {
+    Prev,
+    Next,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Overlap {
+    Tokens { count: u64 },
+    Fraction { ratio: f64 },
+}
+
+@derive(Eq, Show)
+pub struct Level {
+    pub delimiters: Vec<str>,
+    pub include: Include,
+}
+
+pub fn make_level(move delimiters: Vec<str>, include: Include) -> Level {
+    Level {
+        delimiters: move delimiters,
+        include,
+    }
+}
+
+pub fn default_levels() -> Vec<Level> {
+    [
+        make_level(["\n\n", "\r\n", "\n", "\r"], .Prev),
+        make_level([". ", "! ", "? "], .Prev),
+        make_level([
+            "{", "}", "\"", "[", "]", "<", ">", "(", ")", ":", ";", ",",
+            "—", "|", "~", "-", "...", "`", "'",
+        ], .Prev),
+        make_level([" "], .Prev),
+    ]
+}
