@@ -1,0 +1,470 @@
+namespace bonkie_trailer
+
+pub const W: u64 = 1280
+pub const H: u64 = 720
+
+pub struct Canvas {
+    pub w: u64,
+    pub h: u64,
+    pub px: Vec<u8>,
+}
+
+pub fn Canvas.new(w: u64, h: u64) -> Canvas {
+    let n = w * h * 3
+    let px: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n {
+        px.push(0)
+    }
+    Canvas { w, h, px: move px }
+}
+
+@inline(always)
+pub fn clamp_u8(v: i64) -> u8 {
+    if v <= 0 {
+        return 0
+    }
+    if v >= 255 {
+        return 255
+    }
+    v.to_u8()
+}
+
+@inline(always)
+pub fn blend_px(mut c: Canvas, x: i64, y: i64, r: u8, g: u8, b: u8, alpha: f64) {
+    if x < 0 || y < 0 || x >= c.w.to_i64() || y >= c.h.to_i64() {
+        return
+    }
+    if alpha <= 0.003 {
+        return
+    }
+    let idx = (y.to_u64() * c.w + x.to_u64()) * 3
+    if alpha >= 0.996 {
+        c.px[idx] = r
+        c.px[idx + 1] = g
+        c.px[idx + 2] = b
+        return
+    }
+    let inv = 1.0 - alpha
+    let nr = (c.px[idx].to_f64() * inv + r.to_f64() * alpha).to_i64()
+    let ng = (c.px[idx + 1].to_f64() * inv + g.to_f64() * alpha).to_i64()
+    let nb = (c.px[idx + 2].to_f64() * inv + b.to_f64() * alpha).to_i64()
+    c.px[idx] = clamp_u8(nr)
+    c.px[idx + 1] = clamp_u8(ng)
+    c.px[idx + 2] = clamp_u8(nb)
+}
+
+@inline(always)
+pub fn add_px(mut c: Canvas, x: i64, y: i64, r: u8, g: u8, b: u8, alpha: f64) {
+    if x < 0 || y < 0 || x >= c.w.to_i64() || y >= c.h.to_i64() {
+        return
+    }
+    if alpha <= 0.003 {
+        return
+    }
+    let idx = (y.to_u64() * c.w + x.to_u64()) * 3
+    let nr = c.px[idx].to_i64() + (r.to_f64() * alpha).to_i64()
+    let ng = c.px[idx + 1].to_i64() + (g.to_f64() * alpha).to_i64()
+    let nb = c.px[idx + 2].to_i64() + (b.to_f64() * alpha).to_i64()
+    c.px[idx] = clamp_u8(nr)
+    c.px[idx + 1] = clamp_u8(ng)
+    c.px[idx + 2] = clamp_u8(nb)
+}
+
+pub fn fill_rect(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, r: u8, g: u8, b: u8, alpha: f64) {
+    let lx = if x0 < 0 { 0 } else { x0 }
+    let ly = if y0 < 0 { 0 } else { y0 }
+    let rx = if x1 > c.w.to_i64() { c.w.to_i64() } else { x1 }
+    let ry = if y1 > c.h.to_i64() { c.h.to_i64() } else { y1 }
+    if lx >= rx || ly >= ry {
+        return
+    }
+    if alpha >= 0.996 {
+        for y in ly..ry {
+            let row = y.to_u64() * c.w
+            for x in lx..rx {
+                let idx = (row + x.to_u64()) * 3
+                c.px[idx] = r
+                c.px[idx + 1] = g
+                c.px[idx + 2] = b
+            }
+        }
+        return
+    }
+    for y in ly..ry {
+        for x in lx..rx {
+            blend_px(mut c, x, y, r, g, b, alpha)
+        }
+    }
+}
+
+pub fn fill_circle(mut c: Canvas, cx: f64, cy: f64, rad: f64, r: u8, g: u8, b: u8, alpha: f64) {
+    if rad <= 0.5 || alpha <= 0.003 {
+        return
+    }
+    let x0 = (cx - rad - 1.0).to_i64()
+    let x1 = (cx + rad + 1.0).to_i64()
+    let y0 = (cy - rad - 1.0).to_i64()
+    let y1 = (cy + rad + 1.0).to_i64()
+    let lx = if x0 < 0 { 0 } else { x0 }
+    let ly = if y0 < 0 { 0 } else { y0 }
+    let rx = if x1 > c.w.to_i64() { c.w.to_i64() } else { x1 }
+    let ry = if y1 > c.h.to_i64() { c.h.to_i64() } else { y1 }
+    let r2 = rad * rad
+    for y in ly..ry {
+        let dy = y.to_f64() - cy
+        let dy2 = dy * dy
+        for x in lx..rx {
+            let dx = x.to_f64() - cx
+            let d2 = dx * dx + dy2
+            if d2 <= r2 {
+                blend_px(mut c, x, y, r, g, b, alpha)
+            }
+        }
+    }
+}
+
+pub fn fill_glow_circle(mut c: Canvas, cx: f64, cy: f64, rad: f64, r: u8, g: u8, b: u8, alpha: f64) {
+    if rad <= 1.0 || alpha <= 0.003 {
+        return
+    }
+    let x0 = (cx - rad).to_i64()
+    let x1 = (cx + rad).to_i64()
+    let y0 = (cy - rad).to_i64()
+    let y1 = (cy + rad).to_i64()
+    let lx = if x0 < 0 { 0 } else { x0 }
+    let ly = if y0 < 0 { 0 } else { y0 }
+    let rx = if x1 > c.w.to_i64() { c.w.to_i64() } else { x1 }
+    let ry = if y1 > c.h.to_i64() { c.h.to_i64() } else { y1 }
+    let inv_r = 1.0 / rad
+    for y in ly..ry {
+        let dy = (y.to_f64() - cy) * inv_r
+        let dy2 = dy * dy
+        for x in lx..rx {
+            let dx = (x.to_f64() - cx) * inv_r
+            let d2 = dx * dx + dy2
+            if d2 < 1.0 {
+                let falloff = (1.0 - d2) * (1.0 - d2)
+                add_px(mut c, x, y, r, g, b, alpha * falloff)
+            }
+        }
+    }
+}
+
+pub fn draw_ring(
+    mut c: Canvas,
+    cx: f64,
+    cy: f64,
+    rad: f64,
+    thickness: f64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha: f64,
+) {
+    if rad <= 1.0 || alpha <= 0.005 {
+        return
+    }
+    let outer = rad + thickness
+    let inner = if rad > thickness { rad - thickness } else { 0.0 }
+    let x0 = (cx - outer - 1.0).to_i64()
+    let x1 = (cx + outer + 1.0).to_i64()
+    let y0 = (cy - outer - 1.0).to_i64()
+    let y1 = (cy + outer + 1.0).to_i64()
+    let lx = if x0 < 0 { 0 } else { x0 }
+    let ly = if y0 < 0 { 0 } else { y0 }
+    let rx = if x1 > c.w.to_i64() { c.w.to_i64() } else { x1 }
+    let ry = if y1 > c.h.to_i64() { c.h.to_i64() } else { y1 }
+    let o2 = outer * outer
+    let i2 = inner * inner
+    for y in ly..ry {
+        let dy = y.to_f64() - cy
+        let dy2 = dy * dy
+        for x in lx..rx {
+            let dx = x.to_f64() - cx
+            let d2 = dx * dx + dy2
+            if d2 <= o2 && d2 >= i2 {
+                let dist = std.f64.sqrt(d2)
+                let edge = 1.0 - (dist - rad).abs() / thickness
+                if edge > 0.0 {
+                    add_px(mut c, x, y, r, g, b, alpha * edge)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_swing_arc(
+    mut c: Canvas,
+    cx: f64,
+    cy: f64,
+    inner_r: f64,
+    outer_r: f64,
+    a_start: f64,
+    a_span: f64,
+    alpha: f64,
+) {
+    if outer_r <= inner_r || alpha <= 0.01 {
+        return
+    }
+    let x0 = (cx - outer_r - 2.0).to_i64()
+    let x1 = (cx + outer_r + 2.0).to_i64()
+    let y0 = (cy - outer_r - 2.0).to_i64()
+    let y1 = (cy + outer_r + 2.0).to_i64()
+    let lx = if x0 < 0 { 0 } else { x0 }
+    let ly = if y0 < 0 { 0 } else { y0 }
+    let rx = if x1 > c.w.to_i64() { c.w.to_i64() } else { x1 }
+    let ry = if y1 > c.h.to_i64() { c.h.to_i64() } else { y1 }
+    let o2 = outer_r * outer_r
+    let i2 = inner_r * inner_r
+    let tau = std.f64.TAU
+    for y in ly..ry {
+        let dy = y.to_f64() - cy
+        let dy2 = dy * dy
+        for x in lx..rx {
+            let dx = x.to_f64() - cx
+            let d2 = dx * dx + dy2
+            if d2 >= i2 && d2 <= o2 {
+                let ang = std.f64.atan2(dy, dx)
+                let rel = ang - a_start
+                while rel < 0.0 {
+                    rel = rel + tau
+                }
+                while rel >= tau {
+                    rel = rel - tau
+                }
+                if rel <= a_span {
+                    let frac = rel / a_span
+                    let radial = (std.f64.sqrt(d2) - inner_r) / (outer_r - inner_r)
+                    let core = 1.0 - (radial - 0.65).abs() * 2.2
+                    let intensity = frac * frac * alpha
+                    add_px(mut c, x, y, 225, 20, 35, intensity * 0.95)
+                    if core > 0.0 {
+                        add_px(mut c, x, y, 255, 210, 210, intensity * core * 0.85)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_triangle(
+    mut c: Canvas,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha: f64,
+) {
+    let min_x = std.f64.min(x0, std.f64.min(x1, x2)).to_i64()
+    let max_x = std.f64.max(x0, std.f64.max(x1, x2)).to_i64() + 1
+    let min_y = std.f64.min(y0, std.f64.min(y1, y2)).to_i64()
+    let max_y = std.f64.max(y0, std.f64.max(y1, y2)).to_i64() + 1
+    let lx = if min_x < 0 { 0 } else { min_x }
+    let ly = if min_y < 0 { 0 } else { min_y }
+    let rx = if max_x > c.w.to_i64() { c.w.to_i64() } else { max_x }
+    let ry = if max_y > c.h.to_i64() { c.h.to_i64() } else { max_y }
+    let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+    if area.abs() < 0.001 {
+        return
+    }
+    for y in ly..ry {
+        let py = y.to_f64() + 0.5
+        for x in lx..rx {
+            let px = x.to_f64() + 0.5
+            let w0 = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)
+            let w1 = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)
+            let w2 = (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)
+            let inside = if area > 0.0 {
+                w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0
+            } else {
+                w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0
+            }
+            if inside {
+                blend_px(mut c, x, y, r, g, b, alpha)
+            }
+        }
+    }
+}
+
+pub fn blit_rgba_scaled(
+    mut c: Canvas,
+    sprite: [u8],
+    sw: u64,
+    sh: u64,
+    cx: f64,
+    cy: f64,
+    scale_x: f64,
+    scale_y: f64,
+    flip_x: bool,
+    opacity: f64,
+    red_tint: f64,
+) {
+    if scale_x <= 0.02 || scale_y <= 0.02 || opacity <= 0.005 {
+        return
+    }
+    let dw = (sw.to_f64() * scale_x).to_i64()
+    let dh = (sh.to_f64() * scale_y).to_i64()
+    if dw <= 0 || dh <= 0 {
+        return
+    }
+    let x0 = cx.to_i64() - dw / 2
+    let y0 = cy.to_i64() - dh / 2
+    let lx = if x0 < 0 { 0 } else { x0 }
+    let ly = if y0 < 0 { 0 } else { y0 }
+    let rx = if x0 + dw > c.w.to_i64() { c.w.to_i64() } else { x0 + dw }
+    let ry = if y0 + dh > c.h.to_i64() { c.h.to_i64() } else { y0 + dh }
+    let inv_dw = sw.to_f64() / dw.to_f64()
+    let inv_dh = sh.to_f64() / dh.to_f64()
+    for y in ly..ry {
+        let sy = ((y - y0).to_f64() * inv_dh).to_u64()
+        if sy >= sh {
+            continue
+        }
+        let srow = sy * sw
+        for x in lx..rx {
+            let raw_sx = ((x - x0).to_f64() * inv_dw).to_u64()
+            if raw_sx >= sw {
+                continue
+            }
+            let sx = if flip_x { sw - 1 - raw_sx } else { raw_sx }
+            let sidx = (srow + sx) * 4
+            let a = sprite[sidx + 3].to_f64() / 255.0 * opacity
+            if a <= 0.01 {
+                continue
+            }
+            let sr = sprite[sidx]
+            let sg = sprite[sidx + 1]
+            let sb = sprite[sidx + 2]
+            if red_tint > 0.01 {
+                let tr = clamp_u8(sr.to_i64() + (red_tint * 180.0).to_i64())
+                let tg = clamp_u8((sg.to_f64() * (1.0 - red_tint * 0.5)).to_i64())
+                let tb = clamp_u8((sb.to_f64() * (1.0 - red_tint * 0.5)).to_i64())
+                blend_px(mut c, x, y, tr, tg, tb, a)
+            } else {
+                blend_px(mut c, x, y, sr, sg, sb, a)
+            }
+        }
+    }
+}
+
+priv fn glyph_row(ch: u8, row: u64) -> u8 {
+    // 5x7 crisp bitmap font (bit 4 = leftmost, bit 0 = rightmost)
+    match ch {
+        'A' => match row { 0 => 14, 1 => 17, 2 => 17, 3 => 31, 4 => 17, 5 => 17, _ => 17 },
+        'B' => match row { 0 => 30, 1 => 17, 2 => 17, 3 => 30, 4 => 17, 5 => 17, _ => 30 },
+        'C' => match row { 0 => 14, 1 => 17, 2 => 16, 3 => 16, 4 => 16, 5 => 17, _ => 14 },
+        'D' => match row { 0 => 30, 1 => 17, 2 => 17, 3 => 17, 4 => 17, 5 => 17, _ => 30 },
+        'E' => match row { 0 => 31, 1 => 16, 2 => 16, 3 => 30, 4 => 16, 5 => 16, _ => 31 },
+        'F' => match row { 0 => 31, 1 => 16, 2 => 16, 3 => 30, 4 => 16, 5 => 16, _ => 16 },
+        'G' => match row { 0 => 14, 1 => 17, 2 => 16, 3 => 23, 4 => 17, 5 => 17, _ => 15 },
+        'H' => match row { 0 => 17, 1 => 17, 2 => 17, 3 => 31, 4 => 17, 5 => 17, _ => 17 },
+        'I' => match row { 0 => 14, 1 => 4, 2 => 4, 3 => 4, 4 => 4, 5 => 4, _ => 14 },
+        'J' => match row { 0 => 7, 1 => 2, 2 => 2, 3 => 2, 4 => 18, 5 => 18, _ => 12 },
+        'K' => match row { 0 => 17, 1 => 18, 2 => 20, 3 => 24, 4 => 20, 5 => 18, _ => 17 },
+        'L' => match row { 0 => 16, 1 => 16, 2 => 16, 3 => 16, 4 => 16, 5 => 16, _ => 31 },
+        'M' => match row { 0 => 17, 1 => 27, 2 => 21, 3 => 21, 4 => 17, 5 => 17, _ => 17 },
+        'N' => match row { 0 => 17, 1 => 25, 2 => 21, 3 => 19, 4 => 17, 5 => 17, _ => 17 },
+        'O' => match row { 0 => 14, 1 => 17, 2 => 17, 3 => 17, 4 => 17, 5 => 17, _ => 14 },
+        'P' => match row { 0 => 30, 1 => 17, 2 => 17, 3 => 30, 4 => 16, 5 => 16, _ => 16 },
+        'Q' => match row { 0 => 14, 1 => 17, 2 => 17, 3 => 17, 4 => 21, 5 => 18, _ => 13 },
+        'R' => match row { 0 => 30, 1 => 17, 2 => 17, 3 => 30, 4 => 20, 5 => 18, _ => 17 },
+        'S' => match row { 0 => 15, 1 => 16, 2 => 16, 3 => 14, 4 => 1, 5 => 1, _ => 30 },
+        'T' => match row { 0 => 31, 1 => 4, 2 => 4, 3 => 4, 4 => 4, 5 => 4, _ => 4 },
+        'U' => match row { 0 => 17, 1 => 17, 2 => 17, 3 => 17, 4 => 17, 5 => 17, _ => 14 },
+        'V' => match row { 0 => 17, 1 => 17, 2 => 17, 3 => 17, 4 => 17, 5 => 10, _ => 4 },
+        'W' => match row { 0 => 17, 1 => 17, 2 => 17, 3 => 21, 4 => 21, 5 => 27, _ => 17 },
+        'X' => match row { 0 => 17, 1 => 17, 2 => 10, 3 => 4, 4 => 10, 5 => 17, _ => 17 },
+        'Y' => match row { 0 => 17, 1 => 17, 2 => 10, 3 => 4, 4 => 4, 5 => 4, _ => 4 },
+        'Z' => match row { 0 => 31, 1 => 1, 2 => 2, 3 => 4, 4 => 8, 5 => 16, _ => 31 },
+        '0' => match row { 0 => 14, 1 => 17, 2 => 19, 3 => 21, 4 => 25, 5 => 17, _ => 14 },
+        '1' => match row { 0 => 4, 1 => 12, 2 => 4, 3 => 4, 4 => 4, 5 => 4, _ => 14 },
+        '2' => match row { 0 => 14, 1 => 17, 2 => 1, 3 => 6, 4 => 8, 5 => 16, _ => 31 },
+        '3' => match row { 0 => 30, 1 => 1, 2 => 1, 3 => 14, 4 => 1, 5 => 1, _ => 30 },
+        '4' => match row { 0 => 2, 1 => 6, 2 => 10, 3 => 18, 4 => 31, 5 => 2, _ => 2 },
+        '5' => match row { 0 => 31, 1 => 16, 2 => 30, 3 => 1, 4 => 1, 5 => 17, _ => 14 },
+        '6' => match row { 0 => 14, 1 => 16, 2 => 30, 3 => 17, 4 => 17, 5 => 17, _ => 14 },
+        '7' => match row { 0 => 31, 1 => 1, 2 => 2, 3 => 4, 4 => 8, 5 => 8, _ => 8 },
+        '8' => match row { 0 => 14, 1 => 17, 2 => 17, 3 => 14, 4 => 17, 5 => 17, _ => 14 },
+        '9' => match row { 0 => 14, 1 => 17, 2 => 17, 3 => 15, 4 => 1, 5 => 2, _ => 12 },
+        '!' => match row { 0 => 4, 1 => 4, 2 => 4, 3 => 4, 4 => 4, 5 => 0, _ => 4 },
+        '.' => match row { 5 => 12, 6 => 12, _ => 0 },
+        ',' => match row { 4 => 4, 5 => 4, 6 => 8, _ => 0 },
+        ':' => match row { 1 => 4, 2 => 4, 4 => 4, 5 => 4, _ => 0 },
+        '/' => match row { 0 => 1, 1 => 2, 2 => 2, 3 => 4, 4 => 8, 5 => 8, _ => 16 },
+        '-' => match row { 3 => 31, _ => 0 },
+        '+' => match row { 1 => 4, 2 => 4, 3 => 31, 4 => 4, 5 => 4, _ => 0 },
+        '*' => match row { 2 => 4, 3 => 14, 4 => 4, _ => 0 },
+        '%' => match row { 0 => 25, 1 => 25, 2 => 2, 3 => 4, 4 => 8, 5 => 19, _ => 19 },
+        _ => 0,
+    }
+}
+
+pub fn draw_text(
+    mut c: Canvas,
+    text: str,
+    x: i64,
+    y: i64,
+    scale: i64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha: f64,
+) {
+    if alpha <= 0.01 || scale <= 0 {
+        return
+    }
+    let step = 6 * scale
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        let upper = if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch }
+        let gx = x + i.to_i64() * step
+        for row in 0u64..7u64 {
+            let bits = glyph_row(upper, row)
+            if bits == 0 {
+                continue
+            }
+            for col in 0u64..5u64 {
+                if ((bits >> (4 - col).to_u8()) & 1) != 0 {
+                    let px = gx + col.to_i64() * scale
+                    let py = y + row.to_i64() * scale
+                    fill_rect(mut c, px, py, px + scale, py + scale, r, g, b, alpha)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_text_centered(
+    mut c: Canvas,
+    text: str,
+    cx: i64,
+    y: i64,
+    scale: i64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha: f64,
+) {
+    let tw = text.len().to_i64() * 6 * scale - scale
+    let x = cx - tw / 2
+    // Subtle dark crimson drop shadow
+    draw_text(mut c, text, x + scale / 2 + 1, y + scale / 2 + 1, scale, 40, 4, 10, alpha * 0.85)
+    draw_text(mut c, text, x, y, scale, r, g, b, alpha)
+}
+
+pub fn write_ppm(c: Canvas, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let header = "P6\n${c.w} ${c.h}\n255\n"
+    let out: Vec<u8> = Vec.with_capacity(header.len() + c.px.len())
+    for i in 0..header.len() {
+        out.push(header.byte(i))
+    }
+    for i in 0..c.px.len() {
+        out.push(c.px[i])
+    }
+    std.sys.Fs.write_atomic(path, out)?
+}

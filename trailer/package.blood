@@ -1,0 +1,5 @@
+Package {
+    name: "bonkie_trailer"
+    version: "0.1.0"
+    entry: "bonkie_trailer.main"
+}

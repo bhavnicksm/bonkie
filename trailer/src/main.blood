@@ -1,0 +1,1039 @@
+namespace bonkie_trailer
+
+const FPS: u64 = 30
+const TOTAL_FRAMES: u64 = 480 // 16.0 seconds @ 30fps
+const MASCOT_W: u64 = 275
+const MASCOT_H: u64 = 180
+const LOGO_W: u64 = 720
+const LOGO_H: u64 = 266
+
+const FLOOR_W: u64 = 320
+const FLOOR_H: u64 = 180
+
+struct Rng {
+    state: u64,
+}
+
+@overflow(wrap)
+priv fn rng_next(mut r: Rng) -> u64 {
+    r.state = r.state * 6364136223846793005 + 1442695040888963407
+    r.state >> 16
+}
+
+priv fn rng_f64(mut r: Rng) -> f64 {
+    (rng_next(mut r) & 65535).to_f64() / 65536.0
+}
+
+priv fn rng_range(mut r: Rng, lo: f64, hi: f64) -> f64 {
+    lo + rng_f64(mut r) * (hi - lo)
+}
+
+@derive(Copy)
+struct Zombie {
+    alive: bool,
+    x: f64,
+    y: f64,
+    speed: f64,
+    phase: f64,
+    scale: f64,
+    tint: u8,
+}
+
+@derive(Copy)
+struct Particle {
+    alive: bool,
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    size: f64,
+    life: f64,
+    max_life: f64,
+    kind: u8, // 0 = crimson blood, 1 = dark blood, 2 = bone shard, 3 = bright mist
+}
+
+@derive(Copy)
+struct Shockwave {
+    alive: bool,
+    x: f64,
+    y: f64,
+    r: f64,
+    max_r: f64,
+    life: f64,
+    max_life: f64,
+}
+
+@derive(Copy)
+struct SwingArc {
+    alive: bool,
+    angle: f64,
+    span: f64,
+    radius: f64,
+    life: f64,
+    max_life: f64,
+}
+
+@derive(Copy)
+struct Popup {
+    alive: bool,
+    x: f64,
+    y: f64,
+    vy: f64,
+    life: f64,
+    max_life: f64,
+    mega: bool,
+}
+
+@derive(Copy)
+struct HordeDot {
+    x: f64,
+    y: f64,
+    speed: f64,
+    phase: f64,
+    alive: bool,
+    respawn_t: f64,
+}
+
+priv fn pad4(n: u64) -> str {
+    if n < 10 {
+        return "000$n"
+    }
+    if n < 100 {
+        return "00$n"
+    }
+    if n < 1000 {
+        return "0$n"
+    }
+    "$n"
+}
+
+priv fn format_commas(n: u64) -> str {
+    let s = "$n"
+    if s.len() <= 3 {
+        return s
+    }
+    let out = std.bytes.Bytes.new()
+    let rem = s.len() % 3
+    for i in 0..s.len() {
+        if i > 0 && (i % 3 == rem) {
+            out.push_str(",")
+        }
+        let ch = s[i..(i + 1)]
+        out.push_str(ch)
+    }
+    out.to_str() ?? s
+}
+
+priv fn splat_floor(mut floor: Vec<u8>, wx: f64, wy: f64, radius: f64) {
+    // Map world [-900, 900] x [-500, 500] into 320 x 180 floor decal grid
+    let fx = ((wx + 900.0) / 1800.0 * FLOOR_W.to_f64()).to_i64()
+    let fy = ((wy + 500.0) / 1000.0 * FLOOR_H.to_f64()).to_i64()
+    let ri = (radius / 5.5).to_i64()
+    let r = if ri < 1 { 1 } else if ri > 8 { 8 } else { ri }
+    for dy in (-r)..(r + 1) {
+        let py = fy + dy
+        if py < 0 || py >= FLOOR_H.to_i64() {
+            continue
+        }
+        for dx in (-r)..(r + 1) {
+            let px = fx + dx
+            if px < 0 || px >= FLOOR_W.to_i64() {
+                continue
+            }
+            if dx * dx + dy * dy <= r * r {
+                let idx = py.to_u64() * FLOOR_W + px.to_u64()
+                let cur = floor[idx].to_i64()
+                let next = cur + 75
+                floor[idx] = if next > 255 { 255 } else { next.to_u8() }
+            }
+        }
+    }
+}
+
+priv fn spawn_explosion(
+    mut parts: Vec<Particle>,
+    mut floor: Vec<u8>,
+    mut rng: Rng,
+    wx: f64,
+    wy: f64,
+    count: u64,
+) {
+    splat_floor(mut floor, wx, wy, 26.0)
+    let spawned: u64 = 0
+    for i in 0..parts.len() {
+        if spawned >= count {
+            break
+        }
+        if !parts[i].alive {
+            let ang = rng_range(mut rng, 0.0, std.f64.TAU)
+            let spd = rng_range(mut rng, 95.0, 420.0)
+            let roll = rng_next(mut rng) % 12
+            let kind: u8 = if roll == 0 { 2 } else if roll < 3 { 3 } else if roll < 7 { 0 } else { 1 }
+            let ml = rng_range(mut rng, 0.35, 0.95)
+            parts[i] = Particle {
+                alive: true,
+                x: wx + rng_range(mut rng, -8.0, 8.0),
+                y: wy + rng_range(mut rng, -8.0, 8.0),
+                z: rng_range(mut rng, 10.0, 32.0),
+                vx: std.f64.cos(ang) * spd,
+                vy: std.f64.sin(ang) * spd * 0.75,
+                vz: rng_range(mut rng, 120.0, 340.0),
+                size: if kind == 3 { rng_range(mut rng, 7.0, 14.0) } else { rng_range(mut rng, 2.5, 6.5) },
+                life: ml,
+                max_life: ml,
+                kind,
+            }
+            spawned = spawned + 1
+        }
+    }
+}
+
+priv fn draw_gothic_backdrop(
+    mut c: Canvas,
+    t: f64,
+    zoom: f64,
+    horizon_y: i64,
+    floor: Vec<u8>,
+    cam_cx: f64,
+    cam_cy: f64,
+) {
+    // 1. Midnight gothic crimson sky gradient
+    let hy = if horizon_y < 60 { 60 } else if horizon_y > 420 { 420 } else { horizon_y }
+    for y in 0..hy {
+        let f = y.to_f64() / hy.to_f64()
+        let r = (10.0 + f * f * 48.0).to_i64()
+        let g = (5.0 + f * 9.0).to_i64()
+        let b = (16.0 + f * 16.0).to_i64()
+        let row = y.to_u64() * c.w
+        for x in 0..c.w {
+            let idx = (row + x) * 3
+            c.px[idx] = clamp_u8(r)
+            c.px[idx + 1] = clamp_u8(g)
+            c.px[idx + 2] = clamp_u8(b)
+        }
+    }
+
+    // 2. Massive Blood Moon rising behind Dracula's castle
+    let moon_x = 640.0
+    let moon_y = (hy.to_f64() * 0.56) - (1.0 - zoom) * 18.0
+    let moon_r = 96.0 + (1.0 - zoom) * 14.0
+    fill_glow_circle(mut c, moon_x, moon_y, moon_r * 2.5, 130, 12, 24, 0.45)
+    fill_glow_circle(mut c, moon_x, moon_y, moon_r * 1.45, 200, 24, 34, 0.55)
+    fill_circle(mut c, moon_x, moon_y, moon_r, 185, 22, 32, 0.96)
+    fill_circle(mut c, moon_x - 8.0, moon_y - 8.0, moon_r * 0.84, 215, 34, 44, 0.45)
+    // Subtle lunar craters
+    fill_circle(mut c, moon_x - 28.0, moon_y - 16.0, 20.0, 140, 14, 24, 0.40)
+    fill_circle(mut c, moon_x + 32.0, moon_y + 18.0, 26.0, 135, 12, 22, 0.35)
+    fill_circle(mut c, moon_x + 12.0, moon_y - 34.0, 13.0, 145, 16, 26, 0.35)
+
+    // 3. Flapping gothic vampire bats across the blood moon
+    for bi in 0u64..9u64 {
+        let bf = bi.to_f64()
+        let bx = ((bf * 173.0 + t * (55.0 + bf * 9.0)) % 1480.0) - 100.0
+        let by = moon_y - 55.0 + bf * 14.0 + std.f64.sin(t * 5.0 + bf * 1.7) * 12.0
+        let flap = std.f64.sin(t * 16.0 + bf * 2.3) * 7.0
+        let bs = 8.0 + (bi % 3).to_f64() * 3.5
+        draw_triangle(mut c, bx, by, bx - bs * 1.7, by - flap, bx - bs * 0.4, by + 3.0, 10, 4, 8, 0.95)
+        draw_triangle(mut c, bx, by, bx + bs * 1.7, by - flap, bx + bs * 0.4, by + 3.0, 10, 4, 8, 0.95)
+    }
+
+    // 4. Dracula's Gothic Castle silhouette along the horizon
+    let castle_base = hy.to_f64() + 4.0
+    // Distant mountain ridge
+    draw_triangle(mut c, 0.0, castle_base, 240.0, castle_base - 95.0, 520.0, castle_base, 14, 6, 14, 1.0)
+    draw_triangle(mut c, 760.0, castle_base, 1040.0, castle_base - 110.0, 1280.0, castle_base, 14, 6, 14, 1.0)
+    // Main castle keep + twin gothic spires
+    fill_rect(mut c, 540, hy - 86, 740, hy + 6, 9, 4, 10, 1.0)
+    fill_rect(mut c, 595, hy - 145, 685, hy + 6, 7, 3, 9, 1.0)
+    draw_triangle(mut c, 588.0, (hy - 142).to_f64(), 640.0, (hy - 228).to_f64(), 692.0, (hy - 142).to_f64(), 7, 3, 9, 1.0)
+    // Left & right flanking towers
+    fill_rect(mut c, 468, hy - 112, 520, hy + 6, 10, 4, 11, 1.0)
+    draw_triangle(mut c, 462.0, (hy - 110).to_f64(), 494.0, (hy - 178).to_f64(), 526.0, (hy - 110).to_f64(), 10, 4, 11, 1.0)
+    fill_rect(mut c, 760, hy - 118, 812, hy + 6, 10, 4, 11, 1.0)
+    draw_triangle(mut c, 754.0, (hy - 116).to_f64(), 786.0, (hy - 186).to_f64(), 818.0, (hy - 116).to_f64(), 10, 4, 11, 1.0)
+    // Outer gothic spires
+    fill_rect(mut c, 360, hy - 70, 396, hy + 6, 11, 5, 12, 1.0)
+    draw_triangle(mut c, 355.0, (hy - 68).to_f64(), 378.0, (hy - 122).to_f64(), 401.0, (hy - 68).to_f64(), 11, 5, 12, 1.0)
+    fill_rect(mut c, 884, hy - 74, 920, hy + 6, 11, 5, 12, 1.0)
+    draw_triangle(mut c, 879.0, (hy - 72).to_f64(), 902.0, (hy - 128).to_f64(), 925.0, (hy - 72).to_f64(), 11, 5, 12, 1.0)
+    // Glowing crimson cathedral windows (flickering)
+    let flick = 0.72 + 0.28 * std.f64.sin(t * 9.0)
+    fill_rect(mut c, 634, hy - 124, 646, hy - 96, 235, 32, 42, flick)
+    fill_rect(mut c, 612, hy - 72, 622, hy - 48, 210, 26, 36, flick * 0.85)
+    fill_rect(mut c, 658, hy - 72, 668, hy - 48, 210, 26, 36, flick * 0.85)
+    fill_rect(mut c, 489, hy - 94, 499, hy - 74, 220, 28, 38, flick * 0.80)
+    fill_rect(mut c, 781, hy - 100, 791, hy - 80, 220, 28, 38, flick * 0.80)
+
+    // 5. Gothic cobblestone arena floor + persistent blood splatters
+    for y in hy..c.h.to_i64() {
+        let depth = (y - hy).to_f64() / (c.h.to_i64() - hy).to_f64()
+        let base_r = 16.0 + depth * 16.0
+        let base_g = 11.0 + depth * 9.0
+        let base_b = 18.0 + depth * 14.0
+        let wy = (y.to_f64() - cam_cy) / zoom
+        let fy = ((wy + 500.0) / 1000.0 * FLOOR_H.to_f64()).to_i64()
+        let valid_fy = fy >= 0 && fy < FLOOR_H.to_i64()
+        let row = y.to_u64() * c.w
+        // Cobblestone tile grid spacing in world coords
+        let tile_y = ((wy + 10000.0) / 48.0).to_i64()
+        let mod_y = ((wy + 10000.0) - tile_y.to_f64() * 48.0) < 2.2
+        for x in 0..c.w {
+            let wx = (x.to_f64() - cam_cx) / zoom
+            let stagger = if (tile_y & 1) == 1 { 32.0 } else { 0.0 }
+            let tile_x = ((wx + stagger + 10000.0) / 64.0).to_i64()
+            let mod_x = ((wx + stagger + 10000.0) - tile_x.to_f64() * 64.0) < 2.2
+            let seam = if mod_y || mod_x { 0.65 } else { 1.0 }
+
+            let pr = base_r * seam
+            let pg = base_g * seam
+            let pb = base_b * seam
+
+            // Persistent crimson blood splatter overlay from floor decal buffer
+            if valid_fy {
+                let fx = ((wx + 900.0) / 1800.0 * FLOOR_W.to_f64()).to_i64()
+                if fx >= 0 && fx < FLOOR_W.to_i64() {
+                    let blood = floor[fy.to_u64() * FLOOR_W + fx.to_u64()].to_f64() / 255.0
+                    if blood > 0.02 {
+                        let ba = blood * 0.85
+                        pr = pr * (1.0 - ba) + 145.0 * ba
+                        pg = pg * (1.0 - ba) + 8.0 * ba
+                        pb = pb * (1.0 - ba) + 16.0 * ba
+                    }
+                }
+            }
+
+            let idx = (row + x) * 3
+            c.px[idx] = clamp_u8(pr.to_i64())
+            c.px[idx + 1] = clamp_u8(pg.to_i64())
+            c.px[idx + 2] = clamp_u8(pb.to_i64())
+        }
+    }
+
+    // 6. Drifting crimson gothic horizon mist band
+    for band in 0i64..26i64 {
+        let f = 1.0 - band.to_f64() / 26.0
+        fill_rect(mut c, 0, hy - 8 + band, c.w.to_i64(), hy - 7 + band, 95, 14, 26, f * 0.28)
+    }
+}
+
+priv fn draw_zombie(mut c: Canvas, sx: f64, sy: f64, s: f64, phase: f64, facing_right: bool, tint: u8) {
+    if sx < -40.0 || sx > 1320.0 || sy < -40.0 || sy > 760.0 || s < 0.08 {
+        return
+    }
+    let bob = std.f64.sin(phase) * 3.0 * s
+    let dir = if facing_right { 1.0 } else { -1.0 }
+
+    // Ground shadow
+    fill_circle(mut c, sx, sy + 24.0 * s, 14.0 * s, 5, 2, 6, 0.55)
+
+    // Tattered dark gothic cloak / body
+    let body_w = (11.0 * s).to_i64()
+    let body_h = (22.0 * s).to_i64()
+    let by = (sy - 8.0 * s + bob).to_i64()
+    let br = 30 + (tint % 16)
+    let bg = 36 + (tint % 18)
+    let bb = 34 + (tint % 14)
+    fill_rect(mut c, sx.to_i64() - body_w, by, sx.to_i64() + body_w, by + body_h, br, bg, bb, 0.96)
+
+    // Outstretched shambling zombie arms
+    let arm_y = (sy - 4.0 * s + bob).to_i64()
+    let ax0 = sx.to_i64()
+    let ax1 = (sx + dir * 22.0 * s).to_i64()
+    let lx = if ax0 < ax1 { ax0 } else { ax1 }
+    let rx = if ax0 > ax1 { ax0 } else { ax1 }
+    let ah = if (4.5 * s).to_i64() < 2 { 2 } else { (4.5 * s).to_i64() }
+    fill_rect(mut c, lx, arm_y, rx, arm_y + ah, 108, 128, 102, 0.95)
+
+    // Undead pale-green zombie head
+    let hx = sx + dir * 2.0 * s
+    let hy = sy - 18.0 * s + bob
+    fill_circle(mut c, hx, hy, 10.5 * s, 112, 134, 106, 0.98)
+    // Glowing eerie undead eyes
+    let ex = hx + dir * 4.5 * s
+    let ey = hy - 1.5 * s
+    let er = if 2.4 * s < 1.2 { 1.2 } else { 2.4 * s }
+    fill_circle(mut c, ex, ey, er, 190, 255, 110, 0.98)
+}
+
+priv fn draw_vignette(mut c: Canvas, strength: f64) {
+    let cx = c.w.to_f64() * 0.5
+    let cy = c.h.to_f64() * 0.5
+    let inv_cx = 1.0 / cx
+    let inv_cy = 1.0 / cy
+    for y in 0..c.h {
+        let dy = (y.to_f64() - cy) * inv_cy
+        let dy2 = dy * dy
+        let row = y * c.w
+        for x in 0..c.w {
+            let dx = (x.to_f64() - cx) * inv_cx
+            let d2 = dx * dx + dy2
+            if d2 > 0.55 {
+                let v = (d2 - 0.55) * strength
+                let keep = if v >= 0.85 { 0.15 } else { 1.0 - v }
+                let idx = (row + x) * 3
+                c.px[idx] = (c.px[idx].to_f64() * keep).to_u8()
+                c.px[idx + 1] = (c.px[idx + 1].to_f64() * keep).to_u8()
+                c.px[idx + 2] = (c.px[idx + 2].to_f64() * keep).to_u8()
+            }
+        }
+    }
+}
+
+priv fn run_trailer() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let mascot_bytes = std.sys.Fs.read_regular_bounded("/tmp/bonkie-trailer/mascot.rgba", 1048576)?
+    let logo_bytes = std.sys.Fs.read_regular_bounded("/tmp/bonkie-trailer/logo.rgba", 2097152)?
+    let mascot: [u8] = mascot_bytes.view_of()
+    let logo: [u8] = logo_bytes.view_of()
+
+    let canvas = Canvas.new(W, H)
+    let floor: Vec<u8> = Vec.with_capacity(FLOOR_W * FLOOR_H)
+    for _ in 0..(FLOOR_W * FLOOR_H) {
+        floor.push(0)
+    }
+
+    let rng = Rng { state: 133742069 }
+
+    // Pre-allocate pools for zero-GC blazing speed
+    let zombies: Vec<Zombie> = Vec.with_capacity(280)
+    for _ in 0..280 {
+        zombies.push(Zombie { alive: false, x: 0.0, y: 0.0, speed: 60.0, phase: 0.0, scale: 1.0, tint: 0 })
+    }
+
+    let parts: Vec<Particle> = Vec.with_capacity(1800)
+    for _ in 0..1800 {
+        parts.push(Particle {
+            alive: false, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0,
+            size: 3.0, life: 0.0, max_life: 1.0, kind: 0,
+        })
+    }
+
+    let waves: Vec<Shockwave> = Vec.with_capacity(32)
+    for _ in 0..32 {
+        waves.push(Shockwave { alive: false, x: 0.0, y: 0.0, r: 0.0, max_r: 300.0, life: 0.0, max_life: 0.5 })
+    }
+
+    let arcs: Vec<SwingArc> = Vec.with_capacity(16)
+    for _ in 0..16 {
+        arcs.push(SwingArc { alive: false, angle: 0.0, span: 2.2, radius: 130.0, life: 0.0, max_life: 0.18 })
+    }
+
+    let popups: Vec<Popup> = Vec.with_capacity(32)
+    for _ in 0..32 {
+        popups.push(Popup { alive: false, x: 0.0, y: 0.0, vy: -70.0, life: 0.0, max_life: 0.45, mega: false })
+    }
+
+    // Massive outer horde ("millions of zombies") revealed during Act III zoom-out!
+    let horde: Vec<HordeDot> = Vec.with_capacity(2400)
+    for _ in 0..2400 {
+        let ang = rng_range(mut rng, 0.0, std.f64.TAU)
+        let rad = rng_range(mut rng, 260.0, 2600.0)
+        horde.push(HordeDot {
+            x: std.f64.cos(ang) * rad,
+            y: std.f64.sin(ang) * rad * 0.58,
+            speed: rng_range(mut rng, 65.0, 145.0),
+            phase: rng_range(mut rng, 0.0, std.f64.TAU),
+            alive: true,
+            respawn_t: 0.0,
+        })
+    }
+
+    let bonk_times: Vec<f64> = []
+    let dt = 1.0 / FPS.to_f64()
+
+    let bonk_count: u64 = 0
+    let display_bonks: u64 = 0
+    let facing_right: bool = false
+    let bonkers_lunge: f64 = 0.0
+    let bonkers_squash: f64 = 0.0
+    let shake: f64 = 0.0
+    let red_flash: f64 = 0.0
+    let swing_cooldown: f64 = 0.35
+    let wave_cooldown: f64 = 0.0
+    let spawn_accum: f64 = 0.0
+    let swing_dir: f64 = 0.0
+
+    // Seed 3 initial zombies so Act I starts immediately with tension
+    zombies[0] = Zombie { alive: true, x: -340.0, y: 20.0, speed: 120.0, phase: 0.0, scale: 1.05, tint: 4 }
+    zombies[1] = Zombie { alive: true, x: 420.0, y: -15.0, speed: 115.0, phase: 2.0, scale: 1.0, tint: 9 }
+    zombies[2] = Zombie { alive: true, x: -460.0, y: 85.0, speed: 110.0, phase: 4.0, scale: 0.96, tint: 2 }
+
+    for frame in 0..TOTAL_FRAMES {
+        let t = frame.to_f64() * dt
+
+        // === CAMERA CHOREOGRAPHY ===
+        // Act I (0-3s): close gothic arena (zoom 1.05)
+        // Act II (3-7.5s): slight pull back as horde swarms (zoom 1.05 -> 0.72)
+        // Act III (7.5-11.5s): dramatic exponential zoom-out revealing MILLIONS of zombies (0.72 -> 0.16)
+        let zoom = if t < 3.0 {
+            1.05
+        } else if t < 7.5 {
+            std.f64.lerp(1.05, 0.72, std.f64.smoothstep(3.0, 7.5, t))
+        } else if t < 11.5 {
+            let u = std.f64.smoothstep(7.5, 11.3, t)
+            0.72 * std.f64.exp(-u * 1.52)
+        } else {
+            0.16
+        }
+
+        let horizon_y = if t < 7.5 {
+            245
+        } else {
+            let u = std.f64.smoothstep(7.5, 11.3, t)
+            (245.0 - u * 125.0).to_i64()
+        }
+
+        // === SIMULATION (Acts I-III) ===
+        if t < 11.8 {
+            // 1. Spawn zombies at exponentially increasing rate
+            let spawn_rate = if t < 3.0 {
+                2.5
+            } else if t < 5.5 {
+                18.0
+            } else if t < 7.5 {
+                45.0
+            } else {
+                95.0
+            }
+            spawn_accum = spawn_accum + spawn_rate * dt
+            while spawn_accum >= 1.0 {
+                spawn_accum = spawn_accum - 1.0
+                for i in 0..zombies.len() {
+                    if !zombies[i].alive {
+                        let ang = rng_range(mut rng, 0.0, std.f64.TAU)
+                        let dist = rng_range(mut rng, 360.0 / zoom, 640.0 / zoom)
+                        let spd = if t < 3.0 { 110.0 } else if t < 7.5 { rng_range(mut rng, 155.0, 250.0) } else { rng_range(mut rng, 220.0, 380.0) }
+                        zombies[i] = Zombie {
+                            alive: true,
+                            x: std.f64.cos(ang) * dist,
+                            y: std.f64.sin(ang) * dist * 0.52,
+                            speed: spd,
+                            phase: rng_range(mut rng, 0.0, std.f64.TAU),
+                            scale: rng_range(mut rng, 0.88, 1.15),
+                            tint: (rng_next(mut rng) & 31).to_u8(),
+                        }
+                        break
+                    }
+                }
+            }
+
+            // 2. Move zombies toward Bonkers at (0, 0) & track nearest target
+            let nearest_d2 = 999999999.0
+            let nearest_x = 1.0
+            let nearest_y = 0.0
+            for i in 0..zombies.len() {
+                if !zombies[i].alive {
+                    continue
+                }
+                let zx = zombies[i].x
+                let zy = zombies[i].y
+                let d2 = zx * zx + zy * zy
+                if d2 > 4.0 {
+                    let d = std.f64.sqrt(d2)
+                    zombies[i].x = zx - (zx / d) * zombies[i].speed * dt
+                    zombies[i].y = zy - (zy / d) * zombies[i].speed * dt * 0.72
+                }
+                zombies[i].phase = zombies[i].phase + dt * 10.0
+                if d2 < nearest_d2 {
+                    nearest_d2 = d2
+                    nearest_x = zombies[i].x
+                    nearest_y = zombies[i].y
+                }
+            }
+
+            // 3. Bonkers swings bat faster & faster!
+            swing_cooldown = swing_cooldown - dt
+            let swing_reach = if t < 3.0 { 155.0 } else if t < 7.5 { 195.0 } else { 320.0 }
+            let base_cd = if t < 2.8 { 0.52 } else if t < 5.2 { 0.24 } else if t < 7.5 { 0.13 } else { 0.08 }
+
+            if swing_cooldown <= 0.0 && nearest_d2 <= (swing_reach * swing_reach) {
+                swing_cooldown = base_cd
+                facing_right = nearest_x > 0.0
+                bonkers_lunge = 1.0
+                bonkers_squash = 1.0
+                let target_ang = std.f64.atan2(nearest_y, nearest_x)
+                let is_whirlwind = t >= 5.5
+                let arc_span = if is_whirlwind { 5.4 } else { 2.3 }
+                let arc_start = if is_whirlwind {
+                    swing_dir = swing_dir + 2.1
+                    swing_dir
+                } else {
+                    target_ang - arc_span * 0.5
+                }
+
+                // Spawn glowing crimson bat-swing arc
+                for a in 0..arcs.len() {
+                    if !arcs[a].alive {
+                        arcs[a] = SwingArc {
+                            alive: true,
+                            angle: arc_start,
+                            span: arc_span,
+                            radius: swing_reach * 0.92,
+                            life: 0.18,
+                            max_life: 0.18,
+                        }
+                        break
+                    }
+                }
+
+                // Smash all zombies inside bat swing reach!
+                let hits: u64 = 0
+                for i in 0..zombies.len() {
+                    if !zombies[i].alive {
+                        continue
+                    }
+                    let d2 = zombies[i].x * zombies[i].x + zombies[i].y * zombies[i].y
+                    let in_arc = if is_whirlwind {
+                        d2 <= swing_reach * swing_reach
+                    } else {
+                        d2 <= swing_reach * swing_reach && (zombies[i].x * nearest_x >= -2500.0)
+                    }
+                    if in_arc {
+                        let kx = zombies[i].x
+                        let ky = zombies[i].y
+                        zombies[i].alive = false
+                        hits = hits + 1
+                        bonk_count = bonk_count + 1
+                        spawn_explosion(mut parts, mut floor, mut rng, kx, ky, if t < 7.5 { 24 } else { 14 })
+                        // Spawn floating BONK! popup
+                        if hits <= 2 {
+                            for p in 0..popups.len() {
+                                if !popups[p].alive {
+                                    popups[p] = Popup {
+                                        alive: true,
+                                        x: kx,
+                                        y: ky - 24.0,
+                                        vy: -85.0,
+                                        life: 0.45,
+                                        max_life: 0.45,
+                                        mega: t >= 7.0,
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                if hits > 0 {
+                    bonk_times.push(t)
+                    shake = std.f64.min(22.0, shake + 7.5 + hits.to_f64() * 1.4)
+                    red_flash = std.f64.min(0.45, red_flash + 0.14)
+                }
+            }
+
+            // 4. Act III MEGABONK expanding crimson shockwaves annihilating MILLIONS of zombies!
+            if t >= 6.8 {
+                wave_cooldown = wave_cooldown - dt
+                let wcd = if t < 8.8 { 0.36 } else { 0.22 }
+                if wave_cooldown <= 0.0 {
+                    wave_cooldown = wcd
+                    bonk_times.push(t)
+                    shake = std.f64.min(24.0, shake + 11.0)
+                    red_flash = std.f64.min(0.40, red_flash + 0.12)
+                    for w in 0..waves.len() {
+                        if !waves[w].alive {
+                            waves[w] = Shockwave {
+                                alive: true,
+                                x: 0.0,
+                                y: 0.0,
+                                r: 40.0,
+                                max_r: 2200.0,
+                                life: 1.15,
+                                max_life: 1.15,
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+
+            // 5. Update shockwaves & detonate outer horde dots into crimson blood!
+            for w in 0..waves.len() {
+                if !waves[w].alive {
+                    continue
+                }
+                waves[w].life = waves[w].life - dt
+                if waves[w].life <= 0.0 {
+                    waves[w].alive = false
+                    continue
+                }
+                let prog = 1.0 - waves[w].life / waves[w].max_life
+                let prev_r = waves[w].r
+                waves[w].r = 40.0 + prog * waves[w].max_r
+                // Vaporize outer horde dots hit by expanding shockwave ring
+                for h in 0..horde.len() {
+                    if !horde[h].alive {
+                        continue
+                    }
+                    let d = std.f64.sqrt(horde[h].x * horde[h].x + horde[h].y * horde[h].y)
+                    if d >= prev_r - 30.0 && d <= waves[w].r + 30.0 {
+                        horde[h].alive = false
+                        horde[h].respawn_t = rng_range(mut rng, 0.35, 1.1)
+                        bonk_count = bonk_count + 17
+                        if (h % 6) == 0 {
+                            spawn_explosion(mut parts, mut floor, mut rng, horde[h].x, horde[h].y, 4)
+                        }
+                    }
+                }
+            }
+
+            // 6. Surge outer horde inward during Act III
+            if t >= 6.5 {
+                for h in 0..horde.len() {
+                    if !horde[h].alive {
+                        horde[h].respawn_t = horde[h].respawn_t - dt
+                        if horde[h].respawn_t <= 0.0 {
+                            let ang = rng_range(mut rng, 0.0, std.f64.TAU)
+                            let rad = rng_range(mut rng, 1500.0, 2600.0)
+                            horde[h].x = std.f64.cos(ang) * rad
+                            horde[h].y = std.f64.sin(ang) * rad * 0.58
+                            horde[h].alive = true
+                        }
+                        continue
+                    }
+                    let hx = horde[h].x
+                    let hy = horde[h].y
+                    let d = std.f64.sqrt(hx * hx + hy * hy)
+                    if d > 85.0 {
+                        horde[h].x = hx - (hx / d) * horde[h].speed * dt
+                        horde[h].y = hy - (hy / d) * horde[h].speed * dt * 0.65
+                    } else {
+                        horde[h].alive = false
+                        horde[h].respawn_t = 0.25
+                        bonk_count = bonk_count + 13
+                    }
+                    horde[h].phase = horde[h].phase + dt * 9.0
+                }
+            }
+
+            // Escalating display counter (hits millions during Act III!)
+            display_bonks = if t < 7.0 {
+                bonk_count
+            } else {
+                let u = (t - 7.0) / 4.5
+                bonk_count + (u * u * u * 2450000.0).to_u64()
+            }
+
+            // 7. Update particles, arcs, popups, camera shake
+            for i in 0..parts.len() {
+                if !parts[i].alive {
+                    continue
+                }
+                parts[i].life = parts[i].life - dt
+                if parts[i].life <= 0.0 {
+                    parts[i].alive = false
+                    continue
+                }
+                parts[i].x = parts[i].x + parts[i].vx * dt
+                parts[i].y = parts[i].y + parts[i].vy * dt
+                parts[i].z = parts[i].z + parts[i].vz * dt
+                parts[i].vz = parts[i].vz - 880.0 * dt
+                if parts[i].z < 0.0 {
+                    parts[i].z = 0.0
+                    parts[i].vz = -parts[i].vz * 0.25
+                    parts[i].vx = parts[i].vx * 0.55
+                    parts[i].vy = parts[i].vy * 0.55
+                }
+            }
+
+            for a in 0..arcs.len() {
+                if arcs[a].alive {
+                    arcs[a].life = arcs[a].life - dt
+                    if arcs[a].life <= 0.0 {
+                        arcs[a].alive = false
+                    }
+                }
+            }
+
+            for p in 0..popups.len() {
+                if popups[p].alive {
+                    popups[p].life = popups[p].life - dt
+                    popups[p].y = popups[p].y + popups[p].vy * dt
+                    if popups[p].life <= 0.0 {
+                        popups[p].alive = false
+                    }
+                }
+            }
+
+            bonkers_lunge = bonkers_lunge * 0.78
+            bonkers_squash = bonkers_squash * 0.80
+            shake = shake * 0.82
+            red_flash = red_flash * 0.82
+        }
+
+        // === RENDER FRAME ===
+        if t < 12.1 {
+            let sx_off = std.f64.sin(t * 73.0) * shake
+            let sy_off = std.f64.cos(t * 89.0) * shake * 0.7
+            let cam_cx = 640.0 + sx_off
+            let cam_cy = 455.0 + sy_off
+
+            draw_gothic_backdrop(mut canvas, t, zoom, horizon_y, floor, cam_cx, cam_cy)
+
+            // Draw outer seething sea of MILLIONS of zombies during Act III zoom-out!
+            if t >= 6.8 {
+                let horde_alpha = std.f64.smoothstep(6.8, 8.2, t)
+                for h in 0..horde.len() {
+                    if !horde[h].alive {
+                        continue
+                    }
+                    let sx = cam_cx + horde[h].x * zoom
+                    let sy = cam_cy + horde[h].y * zoom
+                    if sy < horizon_y.to_f64() + 4.0 || sx < -8.0 || sx > 1288.0 || sy > 728.0 {
+                        continue
+                    }
+                    let bob = std.f64.sin(horde[h].phase) * 2.0 * zoom
+                    let rad = std.f64.max(1.8, 8.5 * zoom)
+                    // Undead silhouette + glowing pale-green eyes
+                    fill_circle(mut canvas, sx, sy + bob, rad, 34, 42, 36, horde_alpha * 0.92)
+                    fill_circle(mut canvas, sx, sy - rad * 0.85 + bob, rad * 0.65, 110, 134, 104, horde_alpha * 0.95)
+                    if zoom < 0.45 {
+                        blend_px(mut canvas, sx.to_i64(), (sy - rad * 0.9 + bob).to_i64(), 195, 255, 115, horde_alpha * 0.95)
+                    }
+                }
+            }
+
+            // Draw crimson MEGABONK expanding shockwaves on the arena floor
+            for w in 0..waves.len() {
+                if !waves[w].alive {
+                    continue
+                }
+                let a = (waves[w].life / waves[w].max_life) * 0.85
+                draw_ring(
+                    mut canvas,
+                    cam_cx + waves[w].x * zoom,
+                    cam_cy + waves[w].y * zoom,
+                    waves[w].r * zoom,
+                    std.f64.max(4.0, 26.0 * zoom),
+                    230,
+                    22,
+                    38,
+                    a,
+                )
+            }
+
+            // Draw zombies behind Bonkers (y <= 0)
+            for i in 0..zombies.len() {
+                if zombies[i].alive && zombies[i].y <= 0.0 {
+                    let sx = cam_cx + zombies[i].x * zoom
+                    let sy = cam_cy + zombies[i].y * zoom
+                    draw_zombie(mut canvas, sx, sy, zombies[i].scale * zoom, zombies[i].phase, zombies[i].x < 0.0, zombies[i].tint)
+                }
+            }
+
+            // Crimson vampire aura under Bonkers
+            let aura_r = (88.0 + bonkers_squash * 40.0 + (if t > 7.0 { 45.0 } else { 0.0 })) * zoom
+            fill_glow_circle(mut canvas, cam_cx, cam_cy + 30.0 * zoom, std.f64.max(22.0, aura_r), 220, 16, 30, 0.55)
+
+            // Draw Bonkers (real Dracula Cheems with spiked bloody bat!)
+            let b_scale = std.f64.max(0.28, 0.92 * zoom)
+            let sx_s = b_scale * (1.0 + bonkers_squash * 0.18)
+            let sy_s = b_scale * (1.0 - bonkers_squash * 0.12)
+            let lunge_x = (if facing_right { 1.0 } else { -1.0 }) * bonkers_lunge * 24.0 * zoom
+            let idle_bob = std.f64.sin(t * 7.0) * 4.0 * zoom
+            // NOTE: In mascot.rgba, Bonkers holds the bat on the LEFT side; flip when facing right!
+            blit_rgba_scaled(
+                mut canvas,
+                mascot,
+                MASCOT_W,
+                MASCOT_H,
+                cam_cx + lunge_x,
+                cam_cy - 18.0 * zoom + idle_bob,
+                sx_s,
+                sy_s,
+                facing_right,
+                1.0,
+                red_flash * 0.8,
+            )
+
+            // Draw blazing crimson bat-swing smear arcs around Bonkers
+            for a in 0..arcs.len() {
+                if !arcs[a].alive {
+                    continue
+                }
+                let af = arcs[a].life / arcs[a].max_life
+                let r_out = std.f64.max(36.0, arcs[a].radius * zoom)
+                let r_in = r_out * 0.52
+                draw_swing_arc(mut canvas, cam_cx, cam_cy - 12.0 * zoom, r_in, r_out, arcs[a].angle, arcs[a].span, af)
+            }
+
+            // Draw zombies in front of Bonkers (y > 0)
+            for i in 0..zombies.len() {
+                if zombies[i].alive && zombies[i].y > 0.0 {
+                    let sx = cam_cx + zombies[i].x * zoom
+                    let sy = cam_cy + zombies[i].y * zoom
+                    draw_zombie(mut canvas, sx, sy, zombies[i].scale * zoom, zombies[i].phase, zombies[i].x < 0.0, zombies[i].tint)
+                }
+            }
+
+            // Draw physics-simulated blood explosion particles & bone shards
+            for i in 0..parts.len() {
+                if !parts[i].alive {
+                    continue
+                }
+                let pf = parts[i].life / parts[i].max_life
+                let px = cam_cx + parts[i].x * zoom
+                let py = cam_cy + (parts[i].y - parts[i].z * 0.72) * zoom
+                let pr = std.f64.max(1.6, parts[i].size * zoom * (0.4 + 0.6 * pf))
+                match parts[i].kind {
+                    0 => fill_circle(mut canvas, px, py, pr, 225, 16, 28, pf),
+                    1 => fill_circle(mut canvas, px, py, pr, 140, 8, 18, pf),
+                    2 => fill_circle(mut canvas, px, py, pr * 0.85, 240, 232, 220, pf),
+                    _ => fill_glow_circle(mut canvas, px, py, pr * 1.6, 245, 36, 48, pf * 0.65),
+                }
+            }
+
+            // Draw floating BONK! popups
+            for p in 0..popups.len() {
+                if !popups[p].alive {
+                    continue
+                }
+                let pf = popups[p].life / popups[p].max_life
+                let px = (cam_cx + popups[p].x * zoom).to_i64()
+                let py = (cam_cy + popups[p].y * zoom).to_i64()
+                let label = if popups[p].mega { "MEGABONK!" } else { "BONK!" }
+                let sc = if popups[p].mega { 3 } else { 2 }
+                draw_text_centered(mut canvas, label, px, py, sc, 255, 235, 235, pf)
+            }
+
+            // Impact crimson screen flash
+            if red_flash > 0.01 {
+                fill_rect(mut canvas, 0, 0, W.to_i64(), H.to_i64(), 210, 12, 24, red_flash * 0.45)
+            }
+
+            // Dark gothic vignette
+            draw_vignette(mut canvas, 0.72)
+
+            // Gothic HUD (fades cleanly as Act IV wave hits)
+            let hud_alpha = if t < 0.4 {
+                t / 0.4
+            } else if t > 11.2 {
+                std.f64.clamp((11.6 - t) / 0.4, 0.0, 1.0)
+            } else {
+                1.0
+            }
+            if hud_alpha > 0.02 {
+                let count_str = format_commas(display_bonks)
+                draw_text(mut canvas, "BONKS: $count_str", 34, 28, 3, 245, 235, 238, hud_alpha)
+                let speed_label = if t < 3.0 {
+                    "WARMING UP"
+                } else if t < 7.5 {
+                    "540 MB/S"
+                } else {
+                    "MEGABONK OVERDRIVE"
+                }
+                let tw = speed_label.len().to_i64() * 18
+                draw_text(mut canvas, speed_label, W.to_i64() - 36 - tw, 28, 3, 235, 42, 54, hud_alpha)
+            }
+        }
+
+        // === ACT IV (11.5s - 16.0s): CRIMSON BLOOD-WAVE TRANSITION & BONKIE REVEAL ===
+        if t >= 11.5 {
+            if t >= 12.1 {
+                // Deep obsidian gothic backdrop
+                for y in 0..H {
+                    let f = y.to_f64() / H.to_f64()
+                    let r = (10.0 + f * 12.0).to_i64()
+                    let g = (4.0 + f * 4.0).to_i64()
+                    let b = (9.0 + f * 7.0).to_i64()
+                    let row = y * W
+                    for x in 0..W {
+                        let idx = (row + x) * 3
+                        canvas.px[idx] = clamp_u8(r)
+                        canvas.px[idx + 1] = clamp_u8(g)
+                        canvas.px[idx + 2] = clamp_u8(b)
+                    }
+                }
+                // Subtle pulsing crimson blood-moon halo behind logo
+                let pulse = 0.85 + 0.15 * std.f64.sin((t - 12.1) * 3.5)
+                fill_glow_circle(mut canvas, 640.0, 290.0, 380.0, 175, 14, 28, 0.42 * pulse)
+
+                // Rising gothic crimson embers
+                for ei in 0u64..45u64 {
+                    let ef = ei.to_f64()
+                    let ex = ((ef * 97.3 + std.f64.sin(t * 1.4 + ef) * 35.0) % 1280.0)
+                    let ey = 740.0 - (((t - 11.5) * (65.0 + (ei % 5).to_f64() * 24.0) + ef * 53.0) % 780.0)
+                    let er = 1.8 + (ei % 3).to_f64() * 1.1
+                    fill_circle(mut canvas, ex, ey, er, 235, 36, 48, 0.65)
+                }
+
+                // Expanding reveal shockwave ring
+                let rt = t - 12.1
+                if rt < 0.85 {
+                    let rp = rt / 0.85
+                    draw_ring(mut canvas, 640.0, 290.0, 60.0 + rp * 540.0, 18.0 * (1.0 - rp), 235, 28, 42, (1.0 - rp) * 0.9)
+                }
+
+                // Slam in the actual BONKIE banner logo with juicy spring overshoot!
+                let logo_p = std.f64.clamp((t - 12.1) / 0.35, 0.0, 1.0)
+                let overshoot = 1.0 + std.f64.sin(logo_p * std.f64.PI) * 0.14 * (1.0 - logo_p * 0.5)
+                let ls = (0.35 + 0.65 * logo_p) * overshoot
+                blit_rgba_scaled(mut canvas, logo, LOGO_W, LOGO_H, 640.0, 285.0, ls, ls, false, logo_p, 0.0)
+
+                // Crisp bold display tagline: CHUNK TEXT. FAST.
+                if t >= 12.65 {
+                    let ta = std.f64.clamp((t - 12.65) / 0.40, 0.0, 1.0)
+                    let ty = 468 + ((1.0 - ta) * 24.0).to_i64()
+                    draw_text_centered(mut canvas, "CHUNK TEXT. FAST.", 640, ty, 6, 250, 244, 246, ta)
+                }
+                if t >= 13.15 {
+                    let sa = std.f64.clamp((t - 13.15) / 0.45, 0.0, 1.0)
+                    draw_text_centered(mut canvas, "CHONKIE V2 IN BLOOD  *  POWERED BY BIGATOKEN", 640, 542, 3, 228, 46, 58, sa)
+                }
+                if t >= 13.65 {
+                    let ba = std.f64.clamp((t - 13.65) / 0.50, 0.0, 1.0)
+                    draw_text_centered(mut canvas, "100% RENDERED IN PURE BLOOD  *  GITHUB.COM/BHAVNICKSM/BONKIE", 640, 620, 2, 165, 145, 152, ba * 0.9)
+                }
+                draw_vignette(mut canvas, 0.55)
+            }
+
+            // Sweeping crimson blood curtain wave (11.5s -> 12.45s)
+            if t < 12.45 {
+                let wp = (t - 11.5) / 0.95
+                let wave_top = if wp < 0.5 {
+                    (H.to_f64() * (1.0 - wp * 2.0)).to_i64()
+                } else {
+                    0
+                }
+                let wave_bot = if wp < 0.5 {
+                    H.to_i64()
+                } else {
+                    (H.to_f64() * (1.0 - (wp - 0.5) * 2.0)).to_i64()
+                }
+                fill_rect(mut canvas, 0, wave_top, W.to_i64(), wave_bot, 158, 10, 22, 0.96)
+                // Jagged crimson crest droplets
+                for cx_i in 0i64..42i64 {
+                    let cx_f = cx_i.to_f64() * 32.0
+                    let crest_y = if wp < 0.5 { wave_top.to_f64() } else { wave_bot.to_f64() }
+                    let jit = std.f64.sin(cx_f * 0.13 + t * 18.0) * 24.0
+                    fill_circle(mut canvas, cx_f, crest_y + jit, 26.0, 210, 18, 32, 0.95)
+                }
+            }
+        }
+
+        let fname = "/tmp/bonkie-trailer/frames/f_${pad4(frame)}.ppm"
+        write_ppm(canvas, fname)?
+        if (frame % 60) == 0 {
+            let _ = std.sys.Stdio.eprintln("rendered frame $frame / $TOTAL_FRAMES")
+        }
+    }
+
+    let _ = std.sys.Stdio.eprintln("synthesizing gothic soundtrack + ${bonk_times.len()} bonk SFX...")
+    synthesize_audio_wav("/tmp/bonkie-trailer/audio.wav", TOTAL_FRAMES.to_f64() / FPS.to_f64(), bonk_times)?
+    let _ = std.sys.Stdio.eprintln("done! 480 frames + audio.wav written.")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run_trailer()?
+            0
+        } catch {
+            std.sys.IoError { .. } => {
+                let _ = std.sys.Stdio.eprintln("bonkie_trailer: io error")
+                1
+            }
+        }
+    }
+}
