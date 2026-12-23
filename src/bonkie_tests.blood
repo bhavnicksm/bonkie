@@ -223,37 +223,30 @@ test "delimiters match brute force leftmost-first" {
 }
 
 // ---------------------------------------------------------------------------
-// GigaToken-style GPT-2 tokenizer tests
+// Universal bigatoken-backed tokenizer tests
 // ---------------------------------------------------------------------------
 
-test "gpt2 pretokenizer handles contractions, spaces, and whitespace lookahead" {
+test "bigatoken pretokenizer handles contractions, spaces, and whitespace lookahead" {
     let s = "I'm don't we're  hello 123!"
-    let pieces: Vec<str> = []
-    let at: u64 = 0
-    while at < s.len() {
-        let next = gpt2_advance_pos(s, at, s.len())
-        pieces.push(s[at..next].clone())
-        at = next
-    }
-    assert pieces.len() == 10
-    assert pieces[0] == "I"
-    assert pieces[1] == "'m"
-    assert pieces[2] == " don"
-    assert pieces[3] == "'t"
-    assert pieces[4] == " we"
-    assert pieces[5] == "'re"
-    assert pieces[6] == " "
-    assert pieces[7] == " hello"
-    assert pieces[8] == " 123"
-    assert pieces[9] == "!"
-    assert gpt2_count_pretokens(s, 0, s.len()) == 10
+    let spans = bigatoken.pretokenize_spans(.Gpt2, s, 0, s.len())
+    assert spans.len() == 10
+    assert s[spans[0].start..spans[0].end] == "I"
+    assert s[spans[1].start..spans[1].end] == "'m"
+    assert s[spans[2].start..spans[2].end] == " don"
+    assert s[spans[3].start..spans[3].end] == "'t"
+    assert s[spans[4].start..spans[4].end] == " we"
+    assert s[spans[5].start..spans[5].end] == "'re"
+    assert s[spans[6].start..spans[6].end] == " "
+    assert s[spans[7].start..spans[7].end] == " hello"
+    assert s[spans[8].start..spans[8].end] == " 123"
+    assert s[spans[9].start..spans[9].end] == "!"
 }
 
-test "gpt2 bpe merges, cache hits, and decode roundtrip" {
-    let tok = Gpt2Tokenizer.builtin()
+test "bigatoken bpe merges, cache hits, and decode roundtrip" {
+    let tok = Tokenizer.gpt2()
     let text = "hello world! the chunk and the token in bonkie — 🦛🩸"
-    let ids1 = tok.encode(text)
-    let ids2 = tok.encode(text)
+    let ids1 = tok.encode(text)?
+    let ids2 = tok.encode(text)?
     assert ids1.len() == ids2.len()
     assert ids1.len() < text.len()
     for i in 0..ids1.len() {
@@ -263,17 +256,16 @@ test "gpt2 bpe merges, cache hits, and decode roundtrip" {
     assert tok.vocab_size() > 256
 }
 
-test "gpt2 long pretoken exercises min-heap merge path and roundtrips" {
-    let tok = Gpt2Tokenizer.builtin()
-    // > 32 bytes in a single letter-only pretoken triggers bpe_merge_heap
+test "bigatoken long pretoken exercises min-heap merge path and roundtrips" {
+    let tok = Tokenizer.gpt2()
     let long_word = "thethethethethethethethethethethethethethethe"
-    let ids = tok.encode(long_word)
+    let ids = tok.encode(long_word)?
     assert ids.len() < long_word.len()
     assert tok.decode(ids)? == long_word
 }
 
-test "gpt2 tiktoken loader parses base64 vocab and merges" {
-    // Minimal tiktoken vocab: single bytes 'a'(97), 'b'(98), ' '(32) + merges 'ab'(256), ' ab'(257)
+test "universal tokenizer supports tiktoken, HF JSON, SentencePiece, delimiter, chars, and bytes" {
+    // 1. .tiktoken loader with multiple schemes (gpt2, cl100k, o200k)
     let b = std.bytes.Bytes.new()
     for i in 0..256u64 {
         let one: Vec<u8> = [i.to_u8()]
@@ -282,24 +274,48 @@ test "gpt2 tiktoken loader parses base64 vocab and merges" {
         b.push_u64(i)
         b.push_str("\n")
     }
-    // "ab" -> YWI=, " ab" -> IGFi, ".." -> Li4=, "..." -> Li4u
     b.push_str("YWI= 256\n")
     b.push_str("IGFi 257\n")
     b.push_str("Li4= 258\n")
     b.push_str("Li4u 259\n")
     let content = b.to_str()?
-    let tok = Gpt2Tokenizer.from_tiktoken(content)?
+    let tok = Tokenizer.from_tiktoken(content, .Gpt2)?
     assert tok.vocab_size() == 260
-    let ids = tok.encode("ab ab...")
+    let ids = tok.encode("ab ab...")?
     assert ids.len() == 3
     assert ids[0] == 256
     assert ids[1] == 257
     assert ids[2] == 259
     assert tok.decode(ids)? == "ab ab..."
 
-    // Incomplete tiktoken vocab (missing single-byte tokens) must fail instead of substituting 0
+    // 2. SentencePiece HuggingFace JSON auto-detection + TokenChunker roundtrip
+    let spm_json = "{\"model\":{\"vocab\":{\"<unk>\":0,\"▁\":1,\"a\":2,\"b\":3,\"▁a\":4,\"▁ab\":5},\"merges\":[[\"▁\",\"a\"],[\"▁a\",\"b\"]],\"byte_fallback\":false,\"unk_token\":\"<unk>\"},\"pre_tokenizer\":{\"type\":\"Metaspace\",\"prepend_scheme\":\"always\"}}"
+    let spm_tok = Tokenizer.from_hf_json_auto(spm_json)?
+    let spm_ids = spm_tok.encode("ab ab ab")?
+    assert spm_ids.len() == 3
+    assert spm_tok.decode(spm_ids)? == "ab ab ab"
+    let spm_tc = TokenChunker.new(Tokenizer.from_hf_json_auto(spm_json)?).with_chunk_size(2)
+    let spm_chunks = spm_tc.chunk("ab ab ab")?
+    assert check_rebuilds_source("ab ab ab", spm_chunks)
+
+    // 3. Delimiter tokenizer + RecursiveChunker
+    let dtok = Tokenizer.delimiter(",")?
+    assert dtok.count("one,two,three") == 3
+    let drc = RecursiveChunker.new(Tokenizer.delimiter(",")?).with_chunk_size(2)
+    let dchunks = drc.chunk("one,two,three,four")?
+    assert check_rebuilds_source("one,two,three,four", dchunks)
+
+    // 4. Bytes & Characters encode/decode roundtrip
+    let btok = Tokenizer.bytes()
+    let bids = btok.encode("bonkie 🩸")?
+    assert btok.decode(bids)? == "bonkie 🩸"
+    let ctok = Tokenizer.characters()
+    let cids = ctok.encode("bonkie 🩸")?
+    assert ctok.decode(cids)? == "bonkie 🩸"
+
+    // 5. Incomplete tiktoken vocab must fail
     let incomplete_failed = try {
-        let _ = Gpt2Tokenizer.from_tiktoken("YQ== 0\n")?
+        let _ = Tokenizer.from_tiktoken("YQ== 0\n", .Gpt2)?
         false
     } catch {
         Error.Tokenizer { .. } => true,
@@ -307,9 +323,9 @@ test "gpt2 tiktoken loader parses base64 vocab and merges" {
     }
     assert incomplete_failed
 
-    // Empty vocab file passed via --vocab must fail instead of falling back
+    // 6. Empty vocab file passed via --vocab must fail instead of falling back
     let empty_vocab_failed = try {
-        let _ = parse_tokenizer("gpt2", true, "")?
+        let _ = parse_tokenizer("gpt2", "empty.tiktoken", "")?
         false
     } catch {
         Error.Tokenizer { .. } => true,

@@ -1,0 +1,13 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "bigatoken"
+      url: "https://github.com/bhavnicksm/bigatoken.git"
+      version: "0.1.1"
+      ref: "refs/tags/v0.1.1"
+      commit: "7e082c54e262601a8247207186450450bb68edce"
+      hash: "blake3:3cdc6f291003e83135ec5507d766a5a45869ef04908b434140bdd104a4ea9742"
+      caps: [.Scheduler]
+    }
+  ]
+}

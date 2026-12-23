@@ -18,14 +18,26 @@ pub struct CliOptions {
     pub vocab: str = "",
     @cli.Command(short: "e")
     pub encode: bool = false,
+    @cli.Command(short: "d")
+    pub decode: bool = false,
+    @cli.Command(short: "m")
+    pub max_cache_mb: u64 = 0,
 }
 
-pub fn parse_tokenizer(name: str, has_vocab: bool, vocab_content: str) -> Tokenizer fails { Error } {
-    if has_vocab {
-        return Tokenizer.gpt2_from_tiktoken(vocab_content)?
+priv fn starts_with(s: str, prefix: str) -> bool {
+    if prefix.len() > s.len() {
+        return false
     }
-    if name == "gpt2" {
-        return Tokenizer.gpt2()
+    s[0..prefix.len()] == prefix
+}
+
+pub fn parse_tokenizer(
+    name: str,
+    vocab_path: str,
+    vocab_content: str,
+) -> Tokenizer fails { Error } {
+    if !vocab_path.is_empty() || !vocab_content.is_empty() {
+        return Tokenizer.from_vocab_content(vocab_path, vocab_content, name)?
     }
     if name == "chars" || name == "characters" {
         return Tokenizer.characters()
@@ -36,13 +48,28 @@ pub fn parse_tokenizer(name: str, has_vocab: bool, vocab_content: str) -> Tokeni
     if name == "bytes" {
         return Tokenizer.bytes()
     }
+    if starts_with(name, "delim:") {
+        let sep = name[6..name.len()].clone()
+        return Tokenizer.delimiter(sep)?
+    }
+    if name == "gpt2" || name == "auto" {
+        return Tokenizer.gpt2()
+    }
+    if parse_biga_scheme(name) is .Some(_) {
+        fail Error.Config {
+            message: "scheme '$name' requires a --vocab <tokenizer.json|.tiktoken> file (or use -t gpt2 for built-in starter vocab)",
+        }
+    }
     fail Error.Config {
-        message: "unknown tokenizer '$name' (expected: gpt2, chars, words, bytes)",
+        message: "unknown tokenizer '$name' (expected: chars, words, bytes, delim:<sep>, gpt2, auto, or any bigatoken scheme with --vocab)",
     }
 }
 
 pub fn run_chunker(opts: CliOptions, text: str, vocab_content: str) -> Vec<Chunk> fails { Error } {
-    let tok = parse_tokenizer(opts.tokenizer, !opts.vocab.is_empty(), vocab_content)?
+    let tok = parse_tokenizer(opts.tokenizer, opts.vocab, vocab_content)?
+    if opts.max_cache_mb > 0 {
+        tok.set_max_cache_bytes(opts.max_cache_mb * 1024 * 1024)
+    }
     if opts.chunker == "recursive" {
         let rc = RecursiveChunker.new(move tok).with_chunk_size(opts.chunk_size)
         return rc.chunk(text)?
@@ -85,17 +112,17 @@ pub fn format_chunks(chunks: Vec<Chunk>, as_json: bool) -> str {
     out.to_str() ?? ""
 }
 
-pub fn format_gpt2_tokens(
-    mut tok: Gpt2Tokenizer,
+pub fn format_encoded_tokens(
+    mut tok: Tokenizer,
     text: str,
     as_json: bool,
-) -> str fails { Error } {
-    let ids = tok.encode(text)
-    let decoded = tok.decode(ids)?
+) -> str needs { std.tasks.Tasks } fails { Error } {
+    let ids = tok.encode_parallel(text)?
     if as_json {
         let encoded = std.json.encode(ids)
         return "$encoded\n"
     }
+    let decoded = tok.decode(ids)?
     let out = std.bytes.Bytes.new()
     out.push_str("vocab=")
     out.push_u64(tok.vocab_size())
@@ -123,7 +150,7 @@ priv fn read_input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails {
     buf.to_str()?
 }
 
-priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, cli.Usage, Error } {
+priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, cli.Usage, Error } {
     let opts = cli.try_parse_env_as<CliOptions>("bonkie", "0.1.0")?
     let text = read_input(opts.file)?
     let vocab_content = if !opts.vocab.is_empty() {
@@ -132,13 +159,33 @@ priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.s
         ""
     }
     if opts.encode {
-        let tok = if !opts.vocab.is_empty() {
-            Gpt2Tokenizer.from_tiktoken(vocab_content)?
+        let tok_name = if opts.tokenizer == "chars" && opts.vocab.is_empty() {
+            "gpt2"
         } else {
-            Gpt2Tokenizer.builtin()
+            opts.tokenizer
         }
-        let rendered = format_gpt2_tokens(mut tok, text, opts.json)?
+        let tok = parse_tokenizer(tok_name, opts.vocab, vocab_content)?
+        if opts.max_cache_mb > 0 {
+            tok.set_max_cache_bytes(opts.max_cache_mb * 1024 * 1024)
+        }
+        let rendered = format_encoded_tokens(mut tok, text, opts.json)?
         std.sys.Stdio.write_out(rendered)?
+        return
+    }
+    if opts.decode {
+        let tok_name = if opts.tokenizer == "chars" && opts.vocab.is_empty() {
+            "gpt2"
+        } else {
+            opts.tokenizer
+        }
+        let tok = parse_tokenizer(tok_name, opts.vocab, vocab_content)?
+        let ids: Vec<u32> = try {
+            std.json.decode<Vec<u32>>(text)?
+        } catch {
+            _ => fail Error.Config { message: "decode input must be a JSON array of u32 token IDs" },
+        }
+        let decoded = tok.decode(ids)?
+        std.sys.Stdio.write_out(decoded)?
         return
     }
     let chunks = run_chunker(opts, text, vocab_content)?
@@ -147,7 +194,7 @@ priv fn run_cli() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         try {
             run_cli()?
             0
